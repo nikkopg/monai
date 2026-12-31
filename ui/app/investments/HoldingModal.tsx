@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Modal from "../components/Modal";
 
 import { input, btn, btnText, label, tokens } from "../styles";
-import { extractDetail, fmtPlain } from "../lib/api";
+import { fmtPlain, send } from "../lib/api";
 import { fmtAmount } from "../lib/money";
 import type { PlatformOption } from "./page";
 import { assetLabel } from "../overview/holdings";
@@ -293,78 +293,52 @@ export default function HoldingModal({
     e.preventDefault();
     setSaving(true);
     setError(null);
-    try {
-      if (isEdit) {
-        const body: Record<string, unknown> = {
-          ticker: ticker.trim(),
-          event_type: eventType,
-          quantity: parseFloat(quantity),
-          price: parseFloat(price),
-          date: toLocalDateOnly(date),
-        };
-        if (isFunded) {
-          body.cash_amount = parseFloat(cashAmount);
-          body.fee = hasFee ? feeNum : 0; // 0 clears a stored fee
-          if (hasFee) body.fee_kind = feeKind;
-        }
-        const r = await fetch(`/api/portfolio-events/${editEvent.id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (r.ok) {
-          onSaved();
-          onClose();
-        } else {
-          const detail = await extractDetail(r);
-          setError(`Couldn't save changes: ${detail}. Nothing was changed.`);
-        }
-        return;
-      }
-
+    let url = "/api/portfolio-events";
+    let method: "POST" | "PUT" = "POST";
+    let failText = "log event";
+    let body: Record<string, unknown>;
+    if (isEdit) {
+      url = `/api/portfolio-events/${editEvent.id}`;
+      method = "PUT";
+      failText = "save changes";
+      body = {
+        ticker: ticker.trim(),
+        event_type: eventType,
+        quantity: parseFloat(quantity),
+        price: parseFloat(price),
+        date: toLocalDateOnly(date),
+      };
       if (isFunded) {
-        const endpoint =
-          eventType === "sell"
-            ? "/api/portfolio-events/funded-sell"
-            : "/api/portfolio-events/funded-buy";
-        const body: Record<string, unknown> = {
-          // WR-09: name-keyed — the backend resolves this via
-          // _get_or_create_account, so a rename/delete between this modal's
-          // account fetch and submit would fork a phantom account. The select
-          // is sourced from a fresh fetch which narrows the window; fully
-          // closing it needs an id-based backend resolver (out of Phase 18's
-          // UI-only scope).
-          source_account_name: fundingAccount,
-          platform_id: parseInt(platformId, 10),
-          ticker: ticker.trim(),
-          quantity: parseFloat(quantity),
-          price: parseFloat(priceVal),
-          cash_amount: parseFloat(cashAmount),
-          // cash_currency is omitted: the backend takes it from the account.
-          // event_currency only for a new position; a held one keeps its own.
-          ...(held ? {} : { event_currency: newCcy }),
-          date: toLocalDateOnly(date),
-          asset_type: assetType,
-          ...(hasFee ? { fee: feeNum, fee_kind: feeKind } : {}),
-          ...(bondMode ? { bond: termsBody(terms) } : {}),
-        };
-        const r = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (r.ok) {
-          onSaved();
-          onClose();
-        } else {
-          const detail = await extractDetail(r);
-          setError(`Couldn't log funded ${eventType}: ${detail}. Nothing was changed.`);
-        }
-        return;
+        body.cash_amount = parseFloat(cashAmount);
+        body.fee = hasFee ? feeNum : 0; // 0 clears a stored fee
+        if (hasFee) body.fee_kind = feeKind;
       }
-
-      // Event date is a plain date (backend column is DATE) — send YYYY-MM-DD.
-      const body: Record<string, unknown> = {
+    } else if (isFunded) {
+      url = `/api/portfolio-events/funded-${eventType}`;
+      failText = `log funded ${eventType}`;
+      body = {
+        // WR-09: name-keyed — the backend resolves this via
+        // _get_or_create_account, so a rename/delete between this modal's
+        // account fetch and submit would fork a phantom account. The select
+        // is sourced from a fresh fetch which narrows the window; fully
+        // closing it needs an id-based backend resolver (out of Phase 18's
+        // UI-only scope).
+        source_account_name: fundingAccount,
+        platform_id: parseInt(platformId, 10),
+        ticker: ticker.trim(),
+        quantity: parseFloat(quantity),
+        price: parseFloat(priceVal),
+        cash_amount: parseFloat(cashAmount),
+        // cash_currency is omitted: the backend takes it from the account.
+        // event_currency only for a new position; a held one keeps its own.
+        ...(held ? {} : { event_currency: newCcy }),
+        date: toLocalDateOnly(date),
+        asset_type: assetType,
+        ...(hasFee ? { fee: feeNum, fee_kind: feeKind } : {}),
+        ...(bondMode ? { bond: termsBody(terms) } : {}),
+      };
+    } else {
+      body = {
         ticker: ticker.trim(),
         event_type: eventType,
         quantity: parseFloat(quantity),
@@ -373,27 +347,15 @@ export default function HoldingModal({
         asset_type: assetType,
         platform_id: parseInt(platformId, 10),
       };
-      const r = await fetch("/api/portfolio-events", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        onSaved();
-        onClose();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't log event: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't ${isEdit ? "update event" : isFunded ? `log funded ${eventType}` : "log event"}: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    } finally {
-      setSaving(false);
     }
+    const failed = await send(url, method, body);
+    setSaving(false);
+    if (failed !== null) {
+      setError(`Couldn't ${failText}: ${failed}. Nothing was changed.`);
+      return;
+    }
+    onSaved();
+    onClose();
   }
 
   return (
