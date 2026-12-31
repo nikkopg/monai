@@ -93,6 +93,8 @@ def test_removed_preferences_are_ignored(client, api_key, authed):
     before = client.get("/settings").json()
     with get_session_sync() as db:
         stored = db.query(AppSetting).filter(AppSetting.key.in_(old))
+        stored.delete(synchronize_session=False)  # a reused test database may hold rows from before the removal
+        db.commit()
         try:
             resp = client.put("/settings", json=old, headers={"MONAI_API_KEY": api_key})
             assert resp.status_code == 200
