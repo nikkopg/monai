@@ -8,40 +8,13 @@ These are deliberately failing red targets for later Phase-5 slices to turn gree
   - test_avg_cost_realized_pnl          — Plan 03 (avg-cost + realized P&L math)
 
 Each body calls pytest.fail(...) so the downstream RED->GREEN transition is visible
-(these are real failing targets, NOT skips). DB-touching stubs reuse the module-level
-db_available / db_session fixtures (mirrors test_write_tools.py) so they degrade to a
-skip when Postgres is down once the real assertions land.
+(these are real failing targets, NOT skips). DB-touching stubs use the shared
+db_session fixture.
 """
 
 import pytest
 
 from sqlalchemy import text
-
-
-# ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available (mirrors test_write_tools.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

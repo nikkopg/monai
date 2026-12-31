@@ -171,10 +171,9 @@ test.describe("funded buy/sell (XFER-03)", () => {
     const posted: Record<string, unknown>[] = [];
     await mockFundedBuy(page, (body) => posted.push(body));
 
-    // CR-02 regression: freeze the clock at 02:00 Asia/Jakarta. Pre-fix, the
-    // submit did new Date("...T02:00").toISOString().slice(0,10) which shifts
-    // to the PREVIOUS UTC day (2026-08-16); the fix slices the local value so
-    // date must be exactly 2026-08-17.
+    // CR-02 regression: freeze the clock at 02:00 Asia/Jakarta, when the UTC
+    // day is still 2026-08-16. The date field defaults to the LOCAL calendar
+    // date and is posted as is, so date must be exactly 2026-08-17.
     await page.clock.install({ time: new Date("2026-08-17T02:00:00+07:00") });
 
     await openFundedModal(page);

@@ -22,27 +22,6 @@ _RATE_RANGE = ("1996-03-01", "1996-03-31")
 _ISO_DAY = "1996-03-02"  # a Saturday: the cached rate comes from Friday 03-01 in the route tests
 
 
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 def _purge(db, proposal_ids=()) -> None:
     """Delete everything a ZZ45 test can have written, by prefix."""
     db.rollback()

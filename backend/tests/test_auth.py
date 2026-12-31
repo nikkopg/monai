@@ -24,7 +24,6 @@ so the dependency sees a valid non-empty key regardless of import order.
 
 import json
 
-import pytest
 from fastapi.routing import APIRoute
 
 

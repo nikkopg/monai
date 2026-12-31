@@ -1518,7 +1518,7 @@ test.describe("chat card", () => {
         {
           tool: "propose_add_transaction",
           args: {},
-          result: { proposal_id: pid, proposal_token: TOKEN },
+          result: { proposal_id: pid },
         },
       ],
     };

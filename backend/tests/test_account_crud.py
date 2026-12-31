@@ -20,39 +20,11 @@ import pytest
 
 from sqlalchemy import text
 
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+from backend.tests.account_helpers import _make_account
 
 
 def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
-
-
-def _make_account(db, name: str, currency: str = "IDR") -> int:
-    from backend.models import Account
-    acc = Account(name=name, type="liquid", currency=currency)
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 def _make_transaction(db, account_id: int, *, currency="IDR", amount=-50000, category="Food", is_transfer=False) -> int:
@@ -108,8 +80,6 @@ def _cleanup(db, *, account_ids=(), tx_ids=()):
 # ---------------------------------------------------------------------------
 
 def test_post_creates_and_audits(client, api_key, db_session):
-    from backend.models import Account
-
     name = _unique_name("AccCreate")
     resp = client.post(
         "/accounts",

@@ -10,8 +10,7 @@ Scheduler tests (Wave 0 RED target) — filled in by Plan 06.
   - test_snapshot_no_duplicate_same_day — running the snapshot twice for the
     same day does not create duplicate (snapshot_date, ticker) rows.
 
-DB-touching stubs reuse module-level db_available / db_session fixtures (mirrors
-test_portfolio.py) so they degrade to a skip when Postgres is down.
+DB-touching stubs use the shared db_session fixture.
 """
 
 import datetime as _dt
@@ -20,32 +19,6 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
-
-
-# ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available (mirrors test_portfolio.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 def _random_ticker() -> str:
@@ -124,7 +97,7 @@ def test_snapshot_writes_one_row_per_holding(db_session):
 def test_snapshot_job_partial_failure_tolerant(db_session, monkeypatch):
     """One ticker's price refresh raising must not abort the whole snapshot:
     the other holdings still get portfolio_value_history rows."""
-    from backend import prices, portfolio
+    from backend import portfolio
 
     good = _random_ticker()
     bad = _random_ticker()
@@ -265,7 +238,7 @@ _WARM_TODAY = _dt.date(1902, 5, 14)
 
 
 @pytest.fixture()
-def fx_warm_env(db_available, monkeypatch):
+def fx_warm_env(monkeypatch):
     """Pins Jakarta today, counts httpx.get calls, cleans 1902 USD->IDR rows."""
     import httpx
     from backend import fx

@@ -30,32 +30,6 @@ _TEST_PREFIX = "zzInvTest"
 
 
 # ---------------------------------------------------------------------------
-# DB fixtures -- copied verbatim from backend/tests_live_audit/test_reconstruction.py
-# (that file's own convention is copy, not import/share).
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
 # Seed / spy helpers
 # ---------------------------------------------------------------------------
 

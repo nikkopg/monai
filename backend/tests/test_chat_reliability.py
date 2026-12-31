@@ -32,14 +32,12 @@ import asyncio
 import datetime
 import json
 import logging
-import time
 import uuid
 
 import pytest
 from sqlalchemy import text
 
 from backend.tests.chat_stubs import (
-    Err429,
     StubLLM,
     _DEFAULT_ROWS,
     _SEEDED,

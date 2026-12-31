@@ -26,15 +26,8 @@ _KEY_DATE = date(1900, 1, 1)
 @pytest.fixture()
 def fx_key_clean():
     """Deletes the synthetic (1900-01-01, USD, IDR) fx_rate_cache row before
-    and after the test. Skips when Postgres is unreachable (test_proposals.py
-    db_available idiom)."""
-    from backend.db import SessionLocal, engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    and after the test."""
+    from backend.db import SessionLocal
 
     def _clean():
         db = SessionLocal()
@@ -61,15 +54,9 @@ _JAN_TODAY = date(1900, 1, 10)
 @pytest.fixture()
 def fx_jan1900_clean(monkeypatch):
     """Deletes USD->IDR fx_rate_cache rows dated January 1900 before and after,
-    and pins the Jakarta "today" to 1900-01-10. Skips when Postgres is down."""
+    and pins the Jakarta "today" to 1900-01-10."""
     from backend import fx
-    from backend.db import SessionLocal, engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    from backend.db import SessionLocal
 
     def _clean():
         db = SessionLocal()
@@ -619,15 +606,9 @@ def test_fetch_frankfurter_range_failures_return_none(monkeypatch):
 @pytest.fixture()
 def range_env(monkeypatch):
     """Counts httpx.get calls; cleans 1902/1903 USD->IDR rows, ZZ42 fx accounts
-    and 1903 transactions before and after. Skips when Postgres is down."""
+    and 1903 transactions before and after."""
     from backend import fx
-    from backend.db import SessionLocal, engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    from backend.db import SessionLocal
 
     def _clean():
         s = SessionLocal()
@@ -719,7 +700,6 @@ def _usd_rows() -> list[tuple]:
 
 def test_store_range_is_immutable_and_skips_today(range_env):
     from backend import fx
-    from backend.db import SessionLocal
 
     range_env["pin"](date(1902, 1, 7))
     _seed_cache(date(1902, 1, 6), "16000")
@@ -829,15 +809,9 @@ _TODAY_1904 = date(1904, 3, 10)
 @pytest.fixture()
 def stale_env(monkeypatch):
     """Cleans 1904 USD->IDR rows before and after, pins today to 1904-03-10 and
-    exposes a mutable live-adapter stub (None = vendor down). Skips when Postgres is down."""
+    exposes a mutable live-adapter stub (None = vendor down)."""
     from backend import fx
-    from backend.db import SessionLocal, engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    from backend.db import SessionLocal
 
     def _clean():
         s = SessionLocal()

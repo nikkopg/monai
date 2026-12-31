@@ -4,10 +4,12 @@ Shared pytest fixtures for the monai backend test suite.
 Provides:
   client       — FastAPI TestClient for all HTTP-level tests (sync)
   async_client — httpx.AsyncClient for async endpoint tests (query-stream, proposals)
+  db_session   — a plain SQLAlchemy session on the test database, closed after the test
   api_key      — sets MONAI_API_KEY env var for tests that exercise write endpoints
   approver_key — sets MONAI_APPROVER_KEY for approve/reject tests; differs from api_key
   authed       — opt-in: client + api_key, with the MONAI_API_KEY header set for one test
   user_session — opt-in: a live session for the admin; yields the X-Monai-Session header dict
+  signed_in    — opt-in: the client sends the user_session header for one test
 
 Import-time note:
   backend.auth reads _CONFIGURED_KEY (from the MONAI_API_KEY env var, default
@@ -89,29 +91,7 @@ def _ensure_test_database() -> None:
 
 
 def _migrate_to_head() -> None:
-    """Run `alembic upgrade head` against DATABASE_URL, once per pytest process.
-
-    Imports the real, pip-installed alembic package rather than this repo's
-    own alembic/ scaffold directory (env.py + versions/), which shares its
-    top-level name and would otherwise shadow it once pytest has put the
-    repo root on sys.path — mirrors test_category_migration.py's
-    `_ensure_real_alembic_package` workaround for the identical problem.
-    """
-    cached = sys.modules.get("alembic")
-    if cached is None or not hasattr(cached, "op"):
-        if cached is not None:
-            del sys.modules["alembic"]
-        shadow_init = (_REPO_ROOT / "alembic" / "__init__.py").resolve()
-        original_path = list(sys.path)
-        try:
-            sys.path = [
-                p for p in sys.path
-                if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-            ]
-            import alembic  # noqa: F401 — repopulates sys.modules["alembic"] correctly
-        finally:
-            sys.path = original_path
-
+    """Run `alembic upgrade head` against DATABASE_URL, once per pytest process."""
     from alembic.config import Config
     from alembic import command
 
@@ -175,6 +155,18 @@ async def async_client():
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as ac:
         yield ac
+
+
+@pytest.fixture()
+def db_session():
+    """A session on the test database. Commits stay: each test removes its own rows."""
+    from backend.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +238,14 @@ def user_session():
     yield {"X-Monai-Session": raw}
     with _app_engine.begin() as conn:
         conn.execute(text("DELETE FROM sessions WHERE token_hash = :h"), {"h": users.token_hash(raw)})
+
+
+@pytest.fixture()
+def signed_in(client, user_session):
+    """Opt-in: `client` sends the admin's session header for this one test (Phase 50 D-06)."""
+    client.headers.update(user_session)
+    yield
+    client.headers.pop("X-Monai-Session", None)
 
 
 _TEST_APPROVER_KEY = "test-approver-key-fixture"

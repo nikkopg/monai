@@ -8,7 +8,7 @@ import pytest
 
 from backend import agent_loop, chat_tools, sources, tools as T
 from backend.tests.test_mcp import _mcp_session, _tools_list
-from backend.tests.test_ext_session import Env, env  # noqa: F401  (env is a fixture)
+from backend.tests.test_ext_session import env  # noqa: F401  (env is a fixture)
 
 ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT_COMMIT = "c7090fb"  # quick-261122-aid regeneration: snapshots move only in reviewed regeneration commits
