@@ -75,7 +75,7 @@ class Lab:
         """One real chat turn; (run, SSE payloads, the tool lists offered on each LLM call)."""
         start = len(self.llm.offered)
         run = await chat_service.start_turn(question, tid)
-        events = _payloads(await _collect(q.run_stream(run)))
+        events = _payloads(await _collect(q.subscribe(run)))
         await run.pump
         self.runs.append(run)
         return run, events, self.llm.offered[start:]

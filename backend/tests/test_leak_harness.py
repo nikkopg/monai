@@ -148,9 +148,9 @@ ADMIN_ONLY: dict = {
     ("GET", "/skills/{name}"): "D-26: the skills list is the admin's alone (SET-01)",
     ("PUT", "/settings"): "D-18: server settings are the admin's alone (SET-01)",
     ("GET", "/settings/ollama-models"): "D-18: server settings are the admin's alone (SET-01)",
-    **{k: "D-19: category rename, merge, edit and delete are the admin's alone (SET-01)" for k in (
+    **{k: "D-19: category merge, edit and delete are the admin's alone (SET-01)" for k in (
         ("PUT", "/categories/{category_id}"), ("DELETE", "/categories/{category_id}"),
-        ("POST", "/categories/merge"), ("POST", "/categories/rename"),
+        ("POST", "/categories/merge"),
         ("GET", "/categories/{name}/affected-count"))},
     **{k: "D-10..D-16: the admin console" for k in (
         ("GET", "/admin/users"), ("GET", "/admin/invites"), ("POST", "/admin/invites"),
@@ -316,7 +316,6 @@ def _admin_only_call(w, key: tuple) -> tuple:
         ("PUT", "/skills/{name}"): {"enabled": False},
         ("PUT", "/settings"): {},
         ("PUT", "/categories/{category_id}"): {},
-        ("POST", "/categories/rename"): {"old_name": ghost, "new_name": ghost + "b"},
         ("POST", "/categories/merge"): {"from_name": ghost, "into_name": ghost + "b"},
     }.get(key)
     return method, url, body

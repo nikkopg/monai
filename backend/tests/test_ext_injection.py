@@ -55,7 +55,7 @@ class Lab:
         run = await chat_service.start_turn(question, self.env.tid)
         self.turns.append(run.id)
         events = []
-        async for line in q.run_stream(run):
+        async for line in q.subscribe(run):
             got = _payloads([line])
             events += got
             for card in _of_type(got, "approval_required"):

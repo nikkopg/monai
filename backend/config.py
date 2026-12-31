@@ -5,7 +5,6 @@ Env vars:
   DATABASE_URL    (default: postgresql+psycopg://monai:$POSTGRES_PASSWORD@localhost:5434/monai;
                   falls back to the dev default when POSTGRES_PASSWORD is unset)
   OLLAMA_MODEL        (default: gemma4:31b-cloud)
-  OLLAMA_EMBED_MODEL  (default: gemma4:31b-cloud)
   OLLAMA_BASE_URL     (default: http://localhost:11434)
   CHAT_IDLE_TIMEOUT_SECONDS  (default: 120) — chat run with no workflow event for
                       this long is cancelled with error idle_timeout (D-14a).
@@ -55,19 +54,17 @@ OLLAMA_NUM_CTX = max(2048, int(os.getenv("OLLAMA_NUM_CTX", "32768")))
 
 
 def configure_llm(overrides: dict | None = None) -> None:
-    """Set LlamaIndex Settings.llm + embed_model to Ollama.
+    """Set LlamaIndex Settings.llm to Ollama.
 
     overrides: optional dict (e.g. backend.settings.get_effective_settings(db))
     whose llm_model takes precedence over OLLAMA_MODEL. Passing None keeps the
     env-var-only behavior.
     """
     from llama_index.core import Settings
-    from llama_index.embeddings.ollama import OllamaEmbedding
     from llama_index.llms.ollama import Ollama
 
     overrides = overrides or {}
     model = overrides.get("llm_model") or os.getenv("OLLAMA_MODEL", "gemma4:31b-cloud")
-    embed_model = os.getenv("OLLAMA_EMBED_MODEL", "gemma4:31b-cloud")
     base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     Settings.llm = Ollama(
         # Above attachments.VISION_TIMEOUT, or this fires first and cuts the vision
@@ -78,4 +75,3 @@ def configure_llm(overrides: dict | None = None) -> None:
         # 3x faster (17.5 vs 53 min) at the same score (15 vs 14 of 26).
         thinking=False,
     )
-    Settings.embed_model = OllamaEmbedding(model_name=embed_model, base_url=base_url)

@@ -130,9 +130,13 @@ def test_llm_change_resets_engine(client, api_key, monkeypatch):
 
 def test_get_llm_rebuilds_from_effective_settings_after_reset(monkeypatch):
     """reset_engine() must not drop a Settings-page override: _get_llm rebuilds with it."""
+    from llama_index.core import Settings
+    from llama_index.core.llms import MockLLM
+
     from backend import query, settings
 
     seen = []
+    monkeypatch.setattr(Settings, "_llm", MockLLM())  # the stub below sets none
     monkeypatch.setattr(settings, "get_effective_settings", lambda db: {"llm_model": "zz-local:1b"})
     monkeypatch.setattr(query, "configure_llm", lambda overrides=None: seen.append(overrides))
     query.reset_engine()

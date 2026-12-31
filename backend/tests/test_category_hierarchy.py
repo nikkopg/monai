@@ -10,7 +10,7 @@ Pins the direct REST write path for the self-referential category hierarchy:
   - DELETE mirrors /accounts' 3-way branch, extended so a category WITH
     subcategories is always blocked (child_count) — reassign_to only ever
     moves TRANSACTIONS, never subcategories (Pitfall 3)
-  - POST /categories/rename and /merge are reworked as single-row edits
+  - apply_rename_category (chat proposals) and POST /merge are single-row edits
     (D-11): transactions follow via FK, the legacy `category` string column
     is never touched
   - System rows (Transfer/Uncategorized, is_system) are protected from
@@ -29,6 +29,8 @@ import uuid
 import pytest
 
 from sqlalchemy import text
+
+from backend.writes import apply_rename_category
 
 
 @pytest.fixture(scope="module")
@@ -332,10 +334,10 @@ def test_delete_with_valid_reassign_moves_transactions(client, api_key, db_sessi
 
 
 # ---------------------------------------------------------------------------
-# POST /categories/rename, /merge — reworked as single-row edits (D-11)
+# apply_rename_category, POST /categories/merge — single-row edits (D-11)
 # ---------------------------------------------------------------------------
 
-def test_rename_updates_name_only_transactions_follow_via_fk(client, api_key, db_session):
+def test_rename_updates_name_only_transactions_follow_via_fk(db_session):
     """Rename edits categories.name (single row); a fixture transaction keeps
     its category_id AND its legacy `category` string is unchanged (D-11)."""
     from backend.models import Category, Transaction
@@ -353,12 +355,8 @@ def test_rename_updates_name_only_transactions_follow_via_fk(client, api_key, db
     db_session.commit()
     db_session.refresh(tx)
     try:
-        resp = client.post(
-            "/categories/rename",
-            json={"old_name": old_name, "new_name": new_name},
-            headers={"MONAI_API_KEY": api_key},
-        )
-        assert resp.status_code == 200, resp.text
+        assert apply_rename_category(db_session, old_name, new_name) == 1
+        db_session.commit()
 
         db_session.expire_all()
         assert db_session.get(Category, cat.id).name == new_name
@@ -369,19 +367,15 @@ def test_rename_updates_name_only_transactions_follow_via_fk(client, api_key, db
         _cleanup(db_session, category_ids=[cat.id], tx_ids=[tx.id])
 
 
-def test_rename_collision_under_same_parent_rejected(client, api_key, db_session):
+def test_rename_collision_under_same_parent_rejected(db_session):
     root = _make_category(db_session, _unique_cat("RenameCollisionRoot"), color="#112233")
     a_name = _unique_cat("RenameCollisionA")
     b_name = _unique_cat("RenameCollisionB")
     cat_a = _make_category(db_session, a_name, parent_id=root.id)
     cat_b = _make_category(db_session, b_name, parent_id=root.id)
     try:
-        resp = client.post(
-            "/categories/rename",
-            json={"old_name": a_name, "new_name": b_name},
-            headers={"MONAI_API_KEY": api_key},
-        )
-        assert resp.status_code == 422, resp.text
+        with pytest.raises(ValueError, match="already exists under this parent"):
+            apply_rename_category(db_session, a_name, b_name)
     finally:
         _cleanup(db_session, category_ids=[root.id, cat_a.id, cat_b.id])
 
@@ -447,14 +441,10 @@ def test_system_row_delete_rejected(client, api_key, db_session):
     assert resp.status_code == 422, resp.text
 
 
-def test_system_row_rename_rejected(client, api_key, db_session):
+def test_system_row_rename_rejected(db_session):
     _cat_id, name, _color, _icon = _a_system_category(db_session)
-    resp = client.post(
-        "/categories/rename",
-        json={"old_name": name, "new_name": _unique_cat("ShouldNotRename")},
-        headers={"MONAI_API_KEY": api_key},
-    )
-    assert resp.status_code == 422, resp.text
+    with pytest.raises(ValueError, match="cannot be renamed"):
+        apply_rename_category(db_session, name, _unique_cat("ShouldNotRename"))
 
 
 def test_system_row_color_icon_edit_succeeds(client, api_key, db_session):

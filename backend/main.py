@@ -5,58 +5,8 @@ Run (dev):
     cd monai
     uv run --with-requirements backend/requirements.txt uvicorn backend.main:app --reload
 
-Endpoints:
-    GET  /health                 the only open route (no ledger data); every other route requires the API key (Phase 40.1)
-    GET  /cashflow/summary       aggregate dashboard payload (D-08) (requires API key)
-    GET  /cashflow/networth-history  composed monthly net-worth series, compute-on-read (NWH-02) (requires API key)
-    GET  /accounts               (requires API key)
-    POST /accounts               create an account (requires API key)
-    PUT  /accounts/{id}          edit an account (requires API key)
-    DELETE /accounts/{id}        delete (reassign-then-delete via ?reassign_to=) (requires API key)
-    GET  /transactions?limit=50  (requires API key)
-    POST /transactions          create one (logs new spending)
-    PUT  /transactions/{id}     partial-update a transaction (requires API key)
-    DELETE /transactions/{id}   delete a transaction (requires API key)
-    GET  /categories            category tree, tx_count + effective color, ?kind= filter (requires API key)
-    POST /categories            create a category (requires API key)
-    PUT  /categories/{id}       edit a category (requires API key)
-    DELETE /categories/{id}     delete (reassign-then-delete via ?reassign_to=) (requires API key)
-    GET  /categories/{name}/affected-count  tx count for a category + its descendants (requires API key)
-    POST /categories/rename     rename a category (single-row, D-11) (requires API key)
-    POST /categories/merge      merge one category into another (requires API key)
-    PUT  /portfolio-events/{id}  edit a buy/sell/dividend event + its cash leg (requires API key)
-    DELETE /portfolio-events/{id}  delete an event + its cash leg (requires API key)
-    GET  /closed-positions      realized P&L records of positions sold to zero, newest close first (requires API key)
-    PUT  /closed-positions/{id}  correct a record's realized P&L or close date, audited (requires API key)
-    DELETE /closed-positions/{id}  delete a record; its P&L leaves the total, cash is untouched (requires API key)
-    POST /import                multipart CSV upload (Wallet export)
-    POST /threads/{id}/attachments  upload one CSV, PDF or image to a chat, parsed once in code; creates the thread if new (requires API key)
-    GET  /attachments/locality  {local, destination}: where an attached file would be sent (requires API key)
-    GET  /mcp-servers           list external MCP servers, secrets masked (requires API key)
-    POST /mcp-servers           add a server, created disabled; a local command needs acknowledged_local_read (requires API key)
-    PUT  /mcp-servers/{id}      edit a server; slug and transport are fixed (requires API key)
-    DELETE /mcp-servers/{id}    delete a server (requires API key)
-    POST /mcp-servers/{id}/test connect, list the tools and their review status; stores only changed_count (requires API key)
-    PUT  /mcp-servers/{id}/enabled  enable bound to the reviewed tools_hash, 409 if it changed; disable needs none (requires API key)
-    PUT  /mcp-servers/{id}/tools/{tool}  set one tool's policy: ask, always or deny (requires API key)
-    POST /threads/{id}/ext-calls/{call_id}  allow or deny a waiting external call; 409 if answered, expired or its turn ended (requires API key)
-    PUT  /threads/{id}/mcp-servers  set the thread's external servers, applies from the next turn (requires API key)
-    POST /query-stream          streaming SSE agent response; one run per thread, optional thread_id, 409 if busy (requires API key)
-    POST /query-stream/{run_id}/cancel  stop a run and reject its pending chat proposals (requires API key)
-    GET  /threads               list chat threads, newest first (requires API key)
-    GET  /threads/{id}          thread with messages and live proposal status (requires API key)
-    PATCH /threads/{id}         rename a thread (requires API key)
-    DELETE /threads/{id}        delete a thread, 409 while its run is active (requires API key)
-    POST /threads/{id}/compact  summarise the older turns now, 409 while a run or compaction is active (requires API key)
-    POST /threads/{id}/clear    hide every turn from the prompt and drop the summary, 409 while a run or compaction is active (requires API key)
-    GET  /threads/{id}/stream   re-attach to the active or last-finished run (requires API key)
-    GET  /proposals             list pending proposals, lazy expiry first (requires API key)
-    GET  /proposals/counts      {"pending": N} after lazy expiry (requires API key)
-    POST /proposals/{id}/confirm  apply a pending chat proposal by token (requires API key)
-    POST /proposals/{id}/approve  apply any pending proposal, any channel (requires MONAI_APPROVER_KEY)
-    POST /proposals/{id}/reject   reject a pending proposal (API key: chat only; MONAI_APPROVER_KEY: any channel)
-    GET  /settings              effective settings, keys masked (requires API key)
-    PUT  /settings              partial-update settings (requires API key)
+Every app route except GET /health (no ledger data) requires the API key.
+FastAPI's /docs page lists them.
 """
 
 import asyncio
@@ -72,7 +22,6 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastmcp.utilities.lifespan import combine_lifespans
 from sqlalchemy import desc, func, or_, text
@@ -102,7 +51,7 @@ from backend.importer import import_csv_text
 from backend.mcp_writes import _load_refs, duplicate_flags
 from backend.scheduler import refresh_today_snapshot_job
 from backend.models import (
-    Account, AuditLog, Category, ClosedPosition, Holding, Platform, PortfolioEvent, Proposal, Transaction,
+    Account, AuditLog, Category, ClosedPosition, Platform, PortfolioEvent, Proposal, Transaction,
 )
 from backend.net_worth_history import monthly_net_worth_series
 from backend.portfolio import filled_quantity
@@ -131,7 +80,6 @@ from backend.writes import (
     apply_delete_holding,
     apply_delete_platform,
     apply_delete_portfolio_event,
-    apply_delete_transaction,
     apply_delete_transaction_or_pair,
     apply_edit_account,
     apply_edit_category,
@@ -161,7 +109,6 @@ from backend.schemas import (
     CategoryCreate,
     CategoryMergeRequest,
     CategoryNode,
-    CategoryRenameRequest,
     CategoryUpdate,
     ClosedPositionOut,
     ClosedPositionUpdate,
@@ -215,7 +162,6 @@ from backend.tools import (
 )
 from backend.settings import (
     get_effective_settings,
-    mask_key,
     upsert_settings,
 )
 
@@ -292,17 +238,6 @@ mcp_app = mcp.http_app(path="/")
 app = FastAPI(
     title="monai", version="0.1.0",
     lifespan=combine_lifespans(lifespan, mcp_app.lifespan),
-)
-
-# Local-only dev frontend
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000", "http://127.0.0.1:3000",
-        "http://localhost:3001", "http://127.0.0.1:3001",
-    ],
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 
@@ -441,8 +376,6 @@ def create_account(payload: AccountCreate, db: Session = Depends(get_session)):
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.refresh(acc)
-    from backend.query import reset_engine
-    reset_engine()
     return acc
 
 
@@ -457,8 +390,6 @@ def update_account(account_id: int, payload: AccountUpdate, db: Session = Depend
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(acc)
-    from backend.query import reset_engine
-    reset_engine()
     return acc
 
 
@@ -489,8 +420,6 @@ def add_account_member(account_id: int, payload: MemberAdd, db: Session = Depend
     except IntegrityError:  # a concurrent share got past the checks first, or migration 027's guard refused
         db.rollback()
         raise HTTPException(status_code=422, detail="That person already has access, or this account can't be shared")
-    from backend.query import reset_engine
-    reset_engine()
     return _members_out(db, scope.require_account(db, account_id))
 
 
@@ -506,8 +435,6 @@ def remove_account_member(account_id: int, user_id: int, db: Session = Depends(g
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return _members_out(db, acc) if by_owner else {"status": "left"}
 
 
@@ -568,8 +495,6 @@ def adjust_account_balance(account_id: int, payload: BalanceAdjustmentCreate, db
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(tx)
-    from backend.query import reset_engine
-    reset_engine()
     return {"transaction_id": tx.id, "amount": str(tx.amount)}
 
 
@@ -625,8 +550,6 @@ def delete_account(
         raise HTTPException(status_code=422, detail=str(e))
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -654,8 +577,6 @@ def create_platform(payload: PlatformCreate, db: Session = Depends(get_session))
         db.rollback()
         raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
-    from backend.query import reset_engine
-    reset_engine()
     return plat
 
 
@@ -674,8 +595,6 @@ def update_platform(platform_id: int, payload: PlatformUpdate, db: Session = Dep
         db.rollback()
         raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
-    from backend.query import reset_engine
-    reset_engine()
     return plat
 
 
@@ -720,8 +639,6 @@ def delete_platform(
         reassigned = apply_delete_platform(db, platform_id, before)
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -789,8 +706,6 @@ def create_portfolio_event(payload: PortfolioEventCreate, db: Session = Depends(
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(ev)
-    from backend.query import reset_engine
-    reset_engine()
     return ev
 
 
@@ -830,8 +745,6 @@ def update_portfolio_event(event_id: int, payload: PortfolioEventUpdate, backgro
         raise HTTPException(status_code=422, detail=str(e))
     out = PortfolioEventOut.model_validate(ev)  # before the commit: a sell edit may have closed, and deleted, the event
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return out
 
@@ -847,8 +760,6 @@ def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Sessi
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"status": "deleted", "id": event_id, "deleted_transaction_id": deleted_tx_id}
 
@@ -884,8 +795,6 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
     db.commit()
     db.refresh(result["transaction"])
     db.refresh(result["portfolio_event"])
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"transaction_id": result["transaction"].id, "portfolio_event_id": result["portfolio_event"].id}
 
@@ -911,8 +820,6 @@ def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, d
     closed = result["closed_position"]
     if closed is None:  # a close deleted the event; there is nothing to refresh
         db.refresh(result["portfolio_event"])
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {
         "transaction_id": result["transaction"].id,
@@ -1002,8 +909,6 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_session)):
             detail=f"'{payload.ticker}' already exists on that platform",
         )
     db.refresh(holding)
-    from backend.query import reset_engine
-    reset_engine()
     return holding
 
 
@@ -1036,8 +941,6 @@ def update_holding(holding_id: int, payload: HoldingUpdate, db: Session = Depend
             detail=f"'{payload.ticker or holding.ticker}' already exists on that platform",
         )
     db.refresh(holding)
-    from backend.query import reset_engine
-    reset_engine()
     return holding
 
 
@@ -1055,8 +958,6 @@ def delete_holding(holding_id: int, db: Session = Depends(get_session)):
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted"}
 
 
@@ -1105,11 +1006,9 @@ def refresh_prices(db: Session = Depends(get_session)):
     source never 500s the endpoint. Returns {refreshed, skipped, failed} counts.
     """
     from backend.prices import refresh_all_prices
-    from backend.query import reset_engine
 
     counts = refresh_all_prices(db, force=True, platform_ids=scope.owned_platform_ids(), budget=PRICE_BUTTON_BUDGET)
     db.commit()
-    reset_engine()
     return counts
 
 
@@ -1122,8 +1021,6 @@ def override_price(payload: PriceOverrideRequest, db: Session = Depends(get_sess
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "ok", "ticker": payload.ticker}
 
 
@@ -1487,9 +1384,6 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_ses
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.refresh(tx)
-    # New data — invalidate the cached query engine (currency/date context)
-    from backend.query import reset_engine
-    reset_engine()
     return tx
 
 
@@ -1515,8 +1409,6 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(tx)
-    from backend.query import reset_engine
-    reset_engine()
     return tx
 
 
@@ -1540,8 +1432,6 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "deleted_ids": deleted_ids}
 
 
@@ -1602,8 +1492,6 @@ def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(g
         except ValueError as e:
             skipped.append({"id": tx_id, "reason": str(e)})
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return BulkActionResponse(deleted=deleted, skipped=skipped)
 
 
@@ -1646,8 +1534,6 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
             continue
         recategorized.append(tx_id)
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return BulkActionResponse(recategorized=recategorized, skipped=skipped)
 
 
@@ -1678,8 +1564,6 @@ def create_transfer(payload: TransferCreate, db: Session = Depends(get_session))
     db.commit()
     db.refresh(leg_a)
     db.refresh(leg_b)
-    from backend.query import reset_engine
-    reset_engine()
     return {"leg_a_id": leg_a.id, "leg_b_id": leg_b.id, "transfer_pair_id": leg_a.transfer_pair_id}
 
 
@@ -1740,8 +1624,6 @@ def create_category(payload: CategoryCreate, db: Session = Depends(get_session))
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(cat)
-    from backend.query import reset_engine
-    reset_engine()
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
         "color": cat.color, "icon": cat.icon, "is_system": cat.is_system,
@@ -1767,8 +1649,6 @@ def update_category(category_id: int, payload: CategoryUpdate, db: Session = Dep
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(cat)
-    from backend.query import reset_engine
-    reset_engine()
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
         "color": cat.color, "icon": cat.icon, "is_system": cat.is_system,
@@ -1839,8 +1719,6 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
         raise HTTPException(status_code=422, detail=str(e))
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -1868,20 +1746,6 @@ def category_affected_count(name: str, db: Session = Depends(get_session)):
     return AffectedCountResponse(category=name, affected_count=count)
 
 
-@app.post("/categories/rename", dependencies=[Depends(require_api_key), Depends(require_admin)])
-def rename_category(req: CategoryRenameRequest, db: Session = Depends(get_session)):
-    """Rename a category (single-row UPDATE, D-11); ValueError (ambiguous
-    name, missing name, system row, or name collision) -> 422."""
-    try:
-        count = apply_rename_category(db, req.old_name, req.new_name)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
-    from backend.query import reset_engine
-    reset_engine()
-    return {"old_name": req.old_name, "new_name": req.new_name, "affected_count": count}
-
-
 @app.post("/categories/merge", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)):
     """Merge one category into another (D-11); ValueError (ambiguous/missing
@@ -1891,8 +1755,6 @@ def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"from_name": req.from_name, "into_name": req.into_name, "affected_count": count}
 
 
@@ -1941,12 +1803,12 @@ def ollama_models():
 @app.put("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key), Depends(require_admin)])
 def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     """Partial-update settings (auth-protected). Blank/absent key fields keep the
-    existing stored value (UI-03, UI-04). Re-runs configure_llm() + reset_engine()
-    when an LLM-relevant field changed, so the next chat request uses it."""
+    existing stored value (UI-03, UI-04). Runs reset_engine() when the
+    model changed, so the next chat request rebuilds the LLM with it."""
     # Defer the settings commit so it lands in the same transaction as the
     # audit row below — a crash between the two must not leave a persisted
     # settings change with no audit trail.
-    changed_llm = upsert_settings(db, patch.model_dump(exclude_none=True), commit=False)
+    changed_llm = upsert_settings(db, patch.model_dump(exclude_none=True))
 
     audit_after = patch.model_dump(exclude_none=True)
     db.add(AuditLog(entity="settings", entity_id=None, operation="update",
@@ -1954,9 +1816,7 @@ def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     db.commit()
 
     if changed_llm:
-        from backend.config import configure_llm
         from backend.query import reset_engine
-        configure_llm(overrides=get_effective_settings(db))
         reset_engine()
 
     return get_effective_settings(db)
@@ -1973,8 +1833,6 @@ async def import_csv(file: UploadFile = File(...), db: Session = Depends(get_ses
         parsed, inserted, skipped, currency = import_csv_text(db, text_content)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return ImportResponse(parsed=parsed, inserted=inserted, skipped=skipped, currency=currency)
 
 
@@ -2022,7 +1880,7 @@ async def query_stream(req: QueryRequest):
             status_code=409, detail="A run is already in progress for this conversation"
         )
     return StreamingResponse(
-        query.run_stream(run),
+        query.subscribe(run),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -2470,8 +2328,8 @@ def _require_pending(proposal: Proposal) -> None:
 def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
     """The one executor for token, approver-key and MCP-code approval (D-10).
 
-    Execute payload + audit_log rows + transition to confirmed in one commit,
-    then reset the query engine. Raises HTTPException 422/500 after rollback.
+    Execute payload + audit_log rows + transition to confirmed in one commit.
+    Raises HTTPException 422/500 after rollback.
     """
     # Records the apply creates take this proposal as their proposal_id (migration 028).
     token = scope.CURRENT_PROPOSAL_ID.set(proposal.id)
@@ -2503,8 +2361,6 @@ def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
     finally:
         scope.CURRENT_PROPOSAL_ID.reset(token)
 
-    from backend.query import reset_engine
-    reset_engine()
     return proposal
 
 
