@@ -1,9 +1,9 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
-import useDialog from "../components/useDialog";
+import { useState } from "react";
+import Modal from "../components/Modal";
 
-import { card, input, btn, label, tokens } from "../styles";
+import { input, btn, label, tokens } from "../styles";
 import { extractDetail } from "../lib/api";
 import { fmtAmount } from "../lib/money";
 import type { Account } from "./AccountManager";
@@ -14,8 +14,7 @@ import type { Account } from "./AccountManager";
 // preview (target - the account's native balance). Submits exactly
 // { target_balance } to POST /api/accounts/{id}/adjust-balance — the
 // authoritative delta is recomputed server-side from a fresh unfiltered SUM
-// (apply_add_balance_adjustment). Mirrors HoldingModal's overlay shell +
-// Cancel/Submit row; no ConfirmDialog second step (D-07 rejects it).
+// (apply_add_balance_adjustment). No ConfirmDialog second step (D-07 rejects it).
 // ---------------------------------------------------------------------------
 
 type Props = {
@@ -77,94 +76,66 @@ export default function AdjustBalanceModal({ account, onClose, onChanged }: Prop
     }
   }
 
-  // Dialog keyboard behaviour (F002): focus inside, Escape closes, Tab wraps.
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const titleId = useId();
-  useDialog(dialogRef, saving ? null : onClose);
-
   return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15,17,21,0.72)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 100,
-      }}
-      onClick={saving ? undefined : onClose}
-    >
-      <div
-        style={{ ...card, maxWidth: 480, width: "100%", padding: 32, margin: 0 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 id={titleId} style={{ fontSize: 20, fontWeight: 600, margin: "0 0 16px" }}>
-          Adjust balance: {account.name}
-        </h2>
-        <form onSubmit={handleSubmit}>
-          <div>
-            <label style={label}>Target balance{isUsd ? " (USD)" : ""}</label>
-            <input
-              style={input}
-              type="number"
-              step="any"
-              required
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-            />
-          </div>
+    <Modal title={<>Adjust balance: {account.name}</>} onClose={onClose} saving={saving}>
+      <form onSubmit={handleSubmit}>
+        <div>
+          <label style={label}>Target balance{isUsd ? " (USD)" : ""}</label>
+          <input
+            style={input}
+            type="number"
+            step="any"
+            required
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+          />
+        </div>
 
-          <p
+        <p
+          style={{
+            fontSize: "var(--fs-body, 13px)",
+            marginTop: 10,
+            color:
+              shown > 0
+                ? tokens.color.green
+                : shown < 0
+                ? tokens.color.terracotta
+                : tokens.color.muted,
+          }}
+        >
+          {shown === 0
+            ? "No change: target equals current balance."
+            : `Adjustment: ${shown > 0 ? "+" : "−"}${isUsd ? "" : "Rp "}${fmtAmount(
+                Math.abs(shown),
+                isUsd ? "USD" : "IDR"
+              )}`}
+        </p>
+
+        <div
+          style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
+        >
+          <button
+            type="button"
+            onClick={saving ? undefined : onClose}
             style={{
-              fontSize: "var(--fs-body, 13px)",
-              marginTop: 10,
-              color:
-                shown > 0
-                  ? tokens.color.green
-                  : shown < 0
-                  ? tokens.color.terracotta
-                  : tokens.color.muted,
+              background: "transparent",
+              color: "#716c5f",
+              border: "none",
+              padding: "8px 16px",
+              fontSize: "var(--fs-body, 14px)",
+              cursor: saving ? "default" : "pointer",
             }}
           >
-            {shown === 0
-              ? "No change: target equals current balance."
-              : `Adjustment: ${shown > 0 ? "+" : "−"}${isUsd ? "" : "Rp "}${fmtAmount(
-                  Math.abs(shown),
-                  isUsd ? "USD" : "IDR"
-                )}`}
-          </p>
-
-          <div
-            style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
-          >
-            <button
-              type="button"
-              onClick={saving ? undefined : onClose}
-              style={{
-                background: "transparent",
-                color: "#716c5f",
-                border: "none",
-                padding: "8px 16px",
-                fontSize: "var(--fs-body, 14px)",
-                cursor: saving ? "default" : "pointer",
-              }}
-            >
-              Cancel
-            </button>
-            <button style={btn} type="submit" disabled={!canSubmit}>
-              {saving ? "Saving…" : "Save adjustment"}
-            </button>
-            {error && (
-              <span style={{ color: "#b5503f", fontSize: "var(--fs-xs, 12px)" }}>{error}</span>
-            )}
-          </div>
-        </form>
-      </div>
-    </div>
+            Cancel
+          </button>
+          <button style={btn} type="submit" disabled={!canSubmit}>
+            {saving ? "Saving…" : "Save adjustment"}
+          </button>
+          {error && (
+            <span style={{ color: "#b5503f", fontSize: "var(--fs-xs, 12px)" }}>{error}</span>
+          )}
+        </div>
+      </form>
+    </Modal>
   );
 }
