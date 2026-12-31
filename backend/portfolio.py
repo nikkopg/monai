@@ -429,30 +429,14 @@ def snapshot_all_holdings(db: Session) -> dict:
 
             if h.asset_type in ("cash", "bond"):  # an SBN is held to maturity and valued at face (261117-rw1)
                 # CG-01: cash never has a price_cache row — special-case it
-                # BEFORE the price_row None-skip gate below, or it would be
+                # instead of reading a price, or it would be
                 # skipped forever (Plan 04's VZ-02 series would permanently
                 # omit cash, a first-class position).
-                rate = fx.get_rate(h.currency, "IDR", today, db)
-                if rate is None:
-                    skipped += 1
-                    continue
-                db.add(
-                    PortfolioValueHistory(
-                        snapshot_date=today,
-                        ticker=h.ticker,
-                        quantity=h.quantity,
-                        market_value=h.quantity * rate,
-                        cost_basis=h.avg_cost * h.quantity,
-                        currency="IDR",
-                        platform_id=h.platform_id,
-                        owner_user_id=uid,
-                    )
-                )
-                written += 1
-                continue
-
-            price_row = _latest_price(db, h.ticker, uid)
-            if price_row is None:
+                unit = fx.get_rate(h.currency, "IDR", today, db)
+            else:
+                price_row = _latest_price(db, h.ticker, uid)
+                unit = price_row.price if price_row is not None else None
+            if unit is None:
                 skipped += 1
                 continue
 
@@ -461,7 +445,7 @@ def snapshot_all_holdings(db: Session) -> dict:
                     snapshot_date=today,
                     ticker=h.ticker,
                     quantity=h.quantity,
-                    market_value=price_row.price * h.quantity,
+                    market_value=h.quantity * unit,
                     cost_basis=h.avg_cost * h.quantity,
                     currency="IDR",
                     platform_id=h.platform_id,
