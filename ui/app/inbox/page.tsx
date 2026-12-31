@@ -33,6 +33,10 @@ const OFFLINE_BANNER_ID = "inbox-offline-banner";
 const emit = (name: string, detail?: number) =>
   window.dispatchEvent(new CustomEvent(name, { detail }));
 
+/** The JSON body, or null on any failure. */
+const getJson = (url: string, init?: RequestInit): Promise<any> =>
+  fetch(url, init).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
 export default function InboxPage() {
   const [cards, setCards] = useState<HeldCard[] | null>(null);
   const cardsRef = useRef<HeldCard[] | null>(null);
@@ -58,57 +62,28 @@ export default function InboxPage() {
   useEffect(() => {
     type Node = { name: string; children?: Node[] };
     const flat = (ns: Node[]): string[] => ns.flatMap((n) => [n.name, ...flat(n.children ?? [])]);
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await fetch("/api/categories");
-        if (!r.ok) return;
-        const tree: Node[] = await r.json();
-        // "Uncategorized" is the select's empty option, so drop the system node of that name.
-        if (!cancelled) setCategories(flat(tree ?? []).filter((n) => n !== "Uncategorized"));
-      } catch {
-        // leave empty
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    void getJson("/api/categories").then((tree) => {
+      // "Uncategorized" is the select's empty option, so drop the system node of that name.
+      if (Array.isArray(tree)) setCategories(flat(tree).filter((n) => n !== "Uncategorized"));
+    });
   }, []);
 
   // Account names and balances, so edit and balance cards say what they replace
   // (261121-kwu). Any failure leaves the map empty and the cards fall back to ids.
   const [accounts, setAccounts] = useState<ReadonlyMap<number, InboxAccount>>(new Map());
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await fetch("/api/cashflow/summary?period=this_month");
-        if (!r.ok) return;
-        const list: InboxAccount[] = (await r.json())?.accounts ?? [];
-        if (!cancelled) setAccounts(new Map(list.map((a) => [a.id, a])));
-      } catch {
-        // leave empty
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    void getJson("/api/cashflow/summary?period=this_month").then((r) => {
+      if (Array.isArray(r?.accounts)) setAccounts(new Map((r.accounts as InboxAccount[]).map((a) => [a.id, a])));
+    });
   }, []);
 
   // The viewer's username, so attribution can say "you". Empty until it answers and on any failure,
   // so a card never says "you" on a guess.
   const [me, setMe] = useState("");
   useEffect(() => {
-    let cancelled = false;
-    fetch("/api/auth/me", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((u) => {
-        if (!cancelled && typeof u?.username === "string") setMe(u.username);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    void getJson("/api/auth/me", { cache: "no-store" }).then((u) => {
+      if (typeof u?.username === "string") setMe(u.username);
+    });
   }, []);
 
   const poll = useVisiblePoll<InboxProposal[]>({
