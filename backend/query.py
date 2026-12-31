@@ -385,7 +385,7 @@ def _get_agent_workflow(tool_names: frozenset[str] | None = None):
     eff = _effective_skills(names)
     fp = skills.fingerprint(eff) if eff else ""
     # A new calendar day rebuilds the workflow so the prompt's TODAY never
-    # goes stale on a day with no writes (AGENT-05).
+    # goes stale (AGENT-05).
     cached = _agent_workflows.get(names)
     if cached is None or cached[0] != today or cached[2] != fp:
         cached = (today, _build_agent_workflow(names, eff), fp)
@@ -1175,11 +1175,11 @@ async def run_stream(run: Run):
 
 
 # ---------------------------------------------------------------------------
-# Cache invalidation — called from main.py after writes
+# Cache invalidation — called from PUT /settings when the model changes
 # ---------------------------------------------------------------------------
 
 def reset_engine() -> None:
-    """Clear the LLM and every cached agent workflow (called after writes)."""
+    """Clear the LLM and every cached agent workflow (a new model was saved)."""
     global _llm
     _llm = None
     _agent_workflows.clear()

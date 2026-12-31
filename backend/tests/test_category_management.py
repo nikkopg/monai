@@ -14,7 +14,7 @@ not duplicated here.
     `category` string on affected transactions is untouched (D-11)
   - POST /categories/merge moves transactions.category_id + deletes the
     source row
-  - mutating routes are auth-protected and route through apply_* helpers, then reset_engine()
+  - mutating routes are auth-protected and route through apply_* helpers
 
 Requires a live Postgres. Tests seed + clean up their own rows.
 """

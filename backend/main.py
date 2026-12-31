@@ -441,8 +441,6 @@ def create_account(payload: AccountCreate, db: Session = Depends(get_session)):
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.refresh(acc)
-    from backend.query import reset_engine
-    reset_engine()
     return acc
 
 
@@ -457,8 +455,6 @@ def update_account(account_id: int, payload: AccountUpdate, db: Session = Depend
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(acc)
-    from backend.query import reset_engine
-    reset_engine()
     return acc
 
 
@@ -489,8 +485,6 @@ def add_account_member(account_id: int, payload: MemberAdd, db: Session = Depend
     except IntegrityError:  # a concurrent share got past the checks first, or migration 027's guard refused
         db.rollback()
         raise HTTPException(status_code=422, detail="That person already has access, or this account can't be shared")
-    from backend.query import reset_engine
-    reset_engine()
     return _members_out(db, scope.require_account(db, account_id))
 
 
@@ -506,8 +500,6 @@ def remove_account_member(account_id: int, user_id: int, db: Session = Depends(g
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return _members_out(db, acc) if by_owner else {"status": "left"}
 
 
@@ -568,8 +560,6 @@ def adjust_account_balance(account_id: int, payload: BalanceAdjustmentCreate, db
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(tx)
-    from backend.query import reset_engine
-    reset_engine()
     return {"transaction_id": tx.id, "amount": str(tx.amount)}
 
 
@@ -625,8 +615,6 @@ def delete_account(
         raise HTTPException(status_code=422, detail=str(e))
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -654,8 +642,6 @@ def create_platform(payload: PlatformCreate, db: Session = Depends(get_session))
         db.rollback()
         raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
-    from backend.query import reset_engine
-    reset_engine()
     return plat
 
 
@@ -674,8 +660,6 @@ def update_platform(platform_id: int, payload: PlatformUpdate, db: Session = Dep
         db.rollback()
         raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
-    from backend.query import reset_engine
-    reset_engine()
     return plat
 
 
@@ -720,8 +704,6 @@ def delete_platform(
         reassigned = apply_delete_platform(db, platform_id, before)
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -789,8 +771,6 @@ def create_portfolio_event(payload: PortfolioEventCreate, db: Session = Depends(
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(ev)
-    from backend.query import reset_engine
-    reset_engine()
     return ev
 
 
@@ -830,8 +810,6 @@ def update_portfolio_event(event_id: int, payload: PortfolioEventUpdate, backgro
         raise HTTPException(status_code=422, detail=str(e))
     out = PortfolioEventOut.model_validate(ev)  # before the commit: a sell edit may have closed, and deleted, the event
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return out
 
@@ -847,8 +825,6 @@ def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Sessi
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"status": "deleted", "id": event_id, "deleted_transaction_id": deleted_tx_id}
 
@@ -884,8 +860,6 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
     db.commit()
     db.refresh(result["transaction"])
     db.refresh(result["portfolio_event"])
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"transaction_id": result["transaction"].id, "portfolio_event_id": result["portfolio_event"].id}
 
@@ -911,8 +885,6 @@ def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, d
     closed = result["closed_position"]
     if closed is None:  # a close deleted the event; there is nothing to refresh
         db.refresh(result["portfolio_event"])
-    from backend.query import reset_engine
-    reset_engine()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {
         "transaction_id": result["transaction"].id,
@@ -1002,8 +974,6 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_session)):
             detail=f"'{payload.ticker}' already exists on that platform",
         )
     db.refresh(holding)
-    from backend.query import reset_engine
-    reset_engine()
     return holding
 
 
@@ -1036,8 +1006,6 @@ def update_holding(holding_id: int, payload: HoldingUpdate, db: Session = Depend
             detail=f"'{payload.ticker or holding.ticker}' already exists on that platform",
         )
     db.refresh(holding)
-    from backend.query import reset_engine
-    reset_engine()
     return holding
 
 
@@ -1055,8 +1023,6 @@ def delete_holding(holding_id: int, db: Session = Depends(get_session)):
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted"}
 
 
@@ -1105,11 +1071,9 @@ def refresh_prices(db: Session = Depends(get_session)):
     source never 500s the endpoint. Returns {refreshed, skipped, failed} counts.
     """
     from backend.prices import refresh_all_prices
-    from backend.query import reset_engine
 
     counts = refresh_all_prices(db, force=True, platform_ids=scope.owned_platform_ids(), budget=PRICE_BUTTON_BUDGET)
     db.commit()
-    reset_engine()
     return counts
 
 
@@ -1122,8 +1086,6 @@ def override_price(payload: PriceOverrideRequest, db: Session = Depends(get_sess
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "ok", "ticker": payload.ticker}
 
 
@@ -1487,9 +1449,6 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_ses
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
     db.refresh(tx)
-    # New data — invalidate the cached query engine (currency/date context)
-    from backend.query import reset_engine
-    reset_engine()
     return tx
 
 
@@ -1515,8 +1474,6 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(tx)
-    from backend.query import reset_engine
-    reset_engine()
     return tx
 
 
@@ -1540,8 +1497,6 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "deleted_ids": deleted_ids}
 
 
@@ -1602,8 +1557,6 @@ def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(g
         except ValueError as e:
             skipped.append({"id": tx_id, "reason": str(e)})
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return BulkActionResponse(deleted=deleted, skipped=skipped)
 
 
@@ -1646,8 +1599,6 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
             continue
         recategorized.append(tx_id)
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return BulkActionResponse(recategorized=recategorized, skipped=skipped)
 
 
@@ -1678,8 +1629,6 @@ def create_transfer(payload: TransferCreate, db: Session = Depends(get_session))
     db.commit()
     db.refresh(leg_a)
     db.refresh(leg_b)
-    from backend.query import reset_engine
-    reset_engine()
     return {"leg_a_id": leg_a.id, "leg_b_id": leg_b.id, "transfer_pair_id": leg_a.transfer_pair_id}
 
 
@@ -1740,8 +1689,6 @@ def create_category(payload: CategoryCreate, db: Session = Depends(get_session))
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(cat)
-    from backend.query import reset_engine
-    reset_engine()
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
         "color": cat.color, "icon": cat.icon, "is_system": cat.is_system,
@@ -1767,8 +1714,6 @@ def update_category(category_id: int, payload: CategoryUpdate, db: Session = Dep
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     db.refresh(cat)
-    from backend.query import reset_engine
-    reset_engine()
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
         "color": cat.color, "icon": cat.icon, "is_system": cat.is_system,
@@ -1839,8 +1784,6 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
         raise HTTPException(status_code=422, detail=str(e))
 
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -1877,8 +1820,6 @@ def rename_category(req: CategoryRenameRequest, db: Session = Depends(get_sessio
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"old_name": req.old_name, "new_name": req.new_name, "affected_count": count}
 
 
@@ -1891,8 +1832,6 @@ def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     db.commit()
-    from backend.query import reset_engine
-    reset_engine()
     return {"from_name": req.from_name, "into_name": req.into_name, "affected_count": count}
 
 
@@ -1973,8 +1912,6 @@ async def import_csv(file: UploadFile = File(...), db: Session = Depends(get_ses
         parsed, inserted, skipped, currency = import_csv_text(db, text_content)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    from backend.query import reset_engine
-    reset_engine()
     return ImportResponse(parsed=parsed, inserted=inserted, skipped=skipped, currency=currency)
 
 
@@ -2470,8 +2407,8 @@ def _require_pending(proposal: Proposal) -> None:
 def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
     """The one executor for token, approver-key and MCP-code approval (D-10).
 
-    Execute payload + audit_log rows + transition to confirmed in one commit,
-    then reset the query engine. Raises HTTPException 422/500 after rollback.
+    Execute payload + audit_log rows + transition to confirmed in one commit.
+    Raises HTTPException 422/500 after rollback.
     """
     # Records the apply creates take this proposal as their proposal_id (migration 028).
     token = scope.CURRENT_PROPOSAL_ID.set(proposal.id)
@@ -2503,8 +2440,6 @@ def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
     finally:
         scope.CURRENT_PROPOSAL_ID.reset(token)
 
-    from backend.query import reset_engine
-    reset_engine()
     return proposal
 
 
