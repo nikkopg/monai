@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Modal from "../components/Modal";
+import Pills from "../components/Pills";
 
 import { tokens, input, btn, btnText, label } from "../styles";
 import { extractDetail, send } from "../lib/api";
@@ -83,7 +84,11 @@ function toLocalDatetimeInputValue(d: Date): string {
 // default on create. An existing transfer leg (edit mode) initializes to
 // "transfer" too but with the control locked — see `locked` below.
 type Segment = "expense" | "income" | "transfer";
-const SEGMENTS: readonly Segment[] = ["expense", "income", "transfer"];
+const SEGMENTS: { value: Segment; label: string }[] = [
+  { value: "expense", label: "Expense" },
+  { value: "income", label: "Income" },
+  { value: "transfer", label: "Transfer" },
+];
 
 // Unsigned magnitude -> signed amount, sign derived from the segment (D-02),
 // retiring the old "negative = expense" manual-sign foot-gun. Income and a
@@ -363,48 +368,16 @@ export default function TransactionModal({
   return (
     <Modal title={isEdit ? "Edit transaction" : "Add transaction"} onClose={onClose} saving={saving}>
       <form onSubmit={handleSubmit}>
-        {/* Segmented control (REC-04) — copied verbatim from
-            settings/page.tsx L227-264 (UIR-07), swapping the option array
-            and click handler. Locked (disabled) when editing an existing
-            transfer leg so the user cannot switch away from Transfer. */}
-        <div
-          style={{
-            display: "inline-flex",
-            background: tokens.color.sidebar,
-            border: `1px solid ${tokens.color.border2}`,
-            borderRadius: 12,
-            padding: 4,
-            marginBottom: 18,
-          }}
-        >
-          {SEGMENTS.map((s) => {
-            const active = segment === s;
-            return (
-              <button
-                key={s}
-                type="button"
-                onClick={locked ? undefined : () => setSegment(s)}
-                style={{
-                  border: "none",
-                  borderRadius: 9,
-                  padding: "8px 18px",
-                  minHeight: "var(--pill-h, auto)",
-                  fontSize: "var(--fs-pill, 14px)",
-                  fontWeight: active ? 600 : 500,
-                  cursor: locked ? "default" : "pointer",
-                  color: active ? tokens.color.ink : tokens.color.muted,
-                  background: active ? "#fff" : "transparent",
-                  boxShadow: active
-                    ? "0 1px 2px rgba(40,34,24,.12)"
-                    : "none",
-                  opacity: locked ? 0.5 : 1,
-                  transition: "background-color .2s ease, color .2s ease, box-shadow .2s ease",
-                }}
-              >
-                {s[0].toUpperCase() + s.slice(1)}
-              </button>
-            );
-          })}
+        {/* Expense / Income / Transfer. An existing transfer leg stays on Transfer. */}
+        <div style={{ display: "inline-flex", marginBottom: 18, opacity: locked ? 0.5 : 1 }}>
+          <Pills
+            label="Transaction type"
+            options={SEGMENTS}
+            value={segment}
+            onChange={(s) => {
+              if (!locked) setSegment(s);
+            }}
+          />
         </div>
         {locked && (
           <div
