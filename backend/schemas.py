@@ -176,7 +176,6 @@ class TransactionUpdate(BaseModel):
     merchant: str | None = None
     account: str | None = None
     notes: str | None = None
-    is_transfer: bool | None = None
 
 
 class BulkDeleteRequest(BaseModel):

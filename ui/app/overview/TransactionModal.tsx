@@ -129,9 +129,10 @@ export default function TransactionModal({
     return "expense"; // D-01 default, create mode
   });
 
-  const [date, setDate] = useState(
+  const [initialDate] = useState(() =>
     toLocalDatetimeInputValue(editingTx ? new Date(editingTx.date) : new Date())
   );
+  const [date, setDate] = useState(initialDate);
   // Unsigned magnitude — the sign is derived from `segment` at submit time
   // (D-02), so edit mode reverse-maps the stored signed amount to its
   // absolute value here.
@@ -316,14 +317,12 @@ export default function TransactionModal({
       // for display only in that state) — sign stays untouched per UI-SPEC 7.
       const originalSign = editingTx && editingTx.amount < 0 ? -1 : 1;
       const body: Record<string, unknown> = {
-        date: new Date(date).toISOString(),
+        // The field drops seconds, so an edit sends the date only when it was changed.
+        ...(isEdit && date === initialDate ? {} : { date: new Date(date).toISOString() }),
         amount: signedAmount(amount, segment, originalSign),
         category: categoryValue,
         merchant: merchant || null,
         notes: notes || null,
-        // Explicit boolean — the old checkbox UI is removed (D-03). Only the
-        // locked-transfer-leg edit sends true; everywhere else it's false.
-        is_transfer: locked,
       };
       if (!isEdit) {
         // Create requires an `account` name (backend resolves/creates it).
