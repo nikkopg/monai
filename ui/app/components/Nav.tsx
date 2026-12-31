@@ -54,6 +54,14 @@ type IconName = (typeof NAV_LINKS)[number]["icon"] | "flag" | "more" | "signout"
 
 // Inline stroke icons — geometry lifted from the mockup's icon() paths.
 function Icon({ name }: { name: IconName }) {
+  return (
+    <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
+      {iconSvg(name)}
+    </span>
+  );
+}
+
+function iconSvg(name: IconName) {
   const common = {
     width: 20,
     height: 20,
@@ -248,9 +256,7 @@ function PhoneDock({
             aria-label={icon === "inbox" ? inboxLabel : label}
             aria-current={active ? "page" : undefined}
           >
-            <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-              <Icon name={icon} />
-            </span>
+            <Icon name={icon} />
             {icon === "inbox" && badge !== null && (
               <span
                 aria-hidden
@@ -293,9 +299,7 @@ function PhoneDock({
           aria-controls={moreOpen ? menuId : undefined}
           onClick={() => setMoreOpen((o) => !o)}
         >
-          <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-            <Icon name="more" />
-          </span>
+          <Icon name="more" />
         </button>
         {moreOpen && (
           <div
@@ -335,9 +339,7 @@ function PhoneDock({
             )}
             {setupOpen && (
               <Link href={FINISH_SETUP.href} role="menuitem" tabIndex={-1} className="dock-menu-item" style={dockMenuRow}>
-                <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-                  <Icon name={FINISH_SETUP.icon} />
-                </span>
+                <Icon name={FINISH_SETUP.icon} />
                 {FINISH_SETUP.label}
               </Link>
             )}
@@ -349,16 +351,12 @@ function PhoneDock({
               aria-current={isActive(settings.href) ? "page" : undefined}
               style={dockMenuRow}
             >
-              <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-                <Icon name={settings.icon} />
-              </span>
+              <Icon name={settings.icon} />
               {settings.label}
             </Link>
             <form method="post" action="/auth/logout" role="none" style={{ margin: 0 }}>
               <button type="submit" role="menuitem" tabIndex={-1} className="dock-menu-item" style={dockMenuRow}>
-                <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-                  <Icon name="signout" />
-                </span>
+                <Icon name="signout" />
                 Sign out
               </button>
             </form>
@@ -543,12 +541,7 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
               }
               title={collapsed ? label : undefined}
             >
-              <span
-                style={{ display: "inline-flex", width: 20, height: 20 }}
-                aria-hidden
-              >
-                <Icon name={icon} />
-              </span>
+              <Icon name={icon} />
               {!collapsed && <span className="nav-label">{label}</span>}
               {badge !== null && (
                 <span
@@ -605,9 +598,7 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
               color: tokens.color.muted3,
             }}
           >
-            <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
-              <Icon name="signout" />
-            </span>
+            <Icon name="signout" />
           </button>
         ) : (
           <>
