@@ -241,11 +241,7 @@ def test_agent_stream_surfaces_proposal_fields(monkeypatch):
             break
 
     assert answer_payload is not None, f"No answer event found in stream: {lines}"
-    assert answer_payload["proposal_id"] == "prop-abc123", \
-        f"proposal_id did not survive to answer event: {answer_payload}"
-    assert answer_payload["proposal_token"] == "tok-secret-xyz", \
-        f"proposal_token did not survive to answer event: {answer_payload}"
-    # D-20: exactly one entry, from the same scan as the singular fields
+    # D-20: exactly one entry
     assert _id_token(answer_payload["proposals"]) == [
         {"id": "prop-abc123", "token": "tok-secret-xyz"}
     ], f"proposals should have exactly one entry: {answer_payload}"
@@ -395,8 +391,6 @@ def test_agent_stream_two_proposals_in_call_order(monkeypatch):
         {"id": "prop-2", "token": "tok-2"},
     ]
     _assert_unhydrated(answer["proposals"])
-    assert answer["proposal_id"] == "prop-1"
-    assert answer["proposal_token"] == "tok-1"
 
     for step in answer["trace"]:
         result = step.get("result")

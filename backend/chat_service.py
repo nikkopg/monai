@@ -346,11 +346,9 @@ async def _import_stream(run: query.Run, attachment_id: str):
     yield query._sse({"type": "tool_result", "step": step, "call_id": "c0-0",
                       "ms": round((time.monotonic() - t0) * 1000), "sources": []})
     proposals = await asyncio.to_thread(query._extract_proposals, [step])
-    first = proposals[0] if proposals else None
     yield query._sse({
         "type": "answer", "text": answer, "trace": [step], "model": None, "provider": None,
-        "proposals": proposals, "proposal_id": first["id"] if first else None,
-        "proposal_token": first["token"] if first else None,
+        "proposals": proposals,
     })
     yield query._DONE
 
