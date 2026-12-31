@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from backend import fx
 from backend.db import engine
-from backend.tests.leak_fixture import write_world  # noqa: F401  (fixture)
+from backend.tests.leak_fixture import has_number, write_world  # noqa: F401  (fixture)
 from backend.tests.test_leak_harness import (  # noqa: F401  (_no_price_refresh is an autouse fixture)
     MISSING_INT, _no_price_refresh, _parity, call_tool, win,
 )
@@ -321,7 +321,8 @@ def test_preview(authed, write_world):
     # Nothing about D's own account reaches A.
     with engine.connect() as c:
         own_name = c.execute(text("SELECT name FROM accounts WHERE id = :i"), {"i": own}).scalar_one()
-    assert own_name not in add.text and "987000" not in add.text and "975000" not in add.text
+    assert own_name not in add.text
+    assert not has_number(add.text, "987000") and not has_number(add.text, "975000")
 
     # The IDR figure is what the member's account_balances shows once shared.
     assert share(authed, w, "A", acct, "D").status_code == 201
