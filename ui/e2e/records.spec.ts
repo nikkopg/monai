@@ -217,6 +217,46 @@ test.describe("Records filter bar (REC-02)", () => {
   });
 });
 
+test.describe("Records out-of-order replies", () => {
+  for (const status of [200, 500]) {
+    test(`a late ${status} reply to an older filter does not replace newer results`, async ({ page }) => {
+      const row = (id: number, merchant: string): FixtureTx => ({
+        ...transactionsFixture()[0], id, merchant,
+      });
+      let release = () => {};
+      const held = new Promise<void>((r) => { release = r; });
+      let slowRequested = false;
+      await mockSupportRoutes(page);
+      await page.route("**/api/transactions*", async (route) => {
+        const q = new URL(route.request().url()).searchParams.get("q");
+        if (q === "slow") {
+          slowRequested = true;
+          await held;
+          await route.fulfill({ status, json: status === 200 ? [row(901, "ZZ Slow")] : { detail: "boom" } });
+          return;
+        }
+        await route.fulfill({ json: [q === "fast" ? row(902, "ZZ Fast") : row(900, "ZZ First")] });
+      });
+      await page.goto("/records");
+      await expect(page.getByText("ZZ First").first()).toBeVisible();
+
+      const search = page.getByPlaceholder("Search merchant or notes…");
+      await search.fill("slow");
+      await expect.poll(() => slowRequested).toBe(true);
+      await search.fill("fast");
+      await expect(page.getByText("ZZ Fast").first()).toBeVisible();
+
+      const late = page.waitForResponse((r) => r.url().includes("q=slow"));
+      release();
+      await (await late).finished();
+      await page.waitForTimeout(200); // give a wrong overwrite time to render
+      await expect(page.getByText("ZZ Fast").first()).toBeVisible();
+      await expect(page.getByText("ZZ Slow")).toHaveCount(0);
+      await expect(page.getByText(/Couldn't load your records/)).toHaveCount(0);
+    });
+  }
+});
+
 test.describe("Transfer-pair collapse (REC-05, D-07)", () => {
   test("a shared transfer_pair_id renders as ONE collapsed 'Transfer: From → To' row with an unsigned amount", async ({
     page,
@@ -404,6 +444,24 @@ test.describe('Pagination — "Load 100 more" (REC-01)', () => {
 
     await page.goto("/records");
     await expect(page.getByRole("button", { name: "Load 100 more" })).toBeVisible();
+  });
+
+  test("is disabled while a filter refetch is running", async ({ page }) => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => ({ ...transactionsFixture()[0], id: 3000 + i }));
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await mockSupportRoutes(page);
+    await page.route("**/api/transactions*", async (route) => {
+      if (route.request().url().includes("q=slow")) await held;
+      await route.fulfill({ json: fullPage });
+    });
+    await page.goto("/records");
+    const more = page.getByRole("button", { name: "Load 100 more" });
+    await expect(more).toBeEnabled();
+    await page.getByPlaceholder("Search merchant or notes…").fill("slow");
+    await expect(more).toBeDisabled();
+    release();
+    await expect(more).toBeEnabled();
   });
 
   test("is hidden when a short page returns", async ({ page }) => {
