@@ -7,8 +7,7 @@ import { tokens, btn, btnGhost } from "../styles";
 import ProposalDiff from "../components/ProposalDiff";
 import TransferLine, { legCurrency } from "../components/TransferLine";
 import type { DiffRow } from "../components/ProposalDiff";
-import { hhmm } from "../lib/inbox";
-import type { UploadMeta } from "./UploadCard";
+import { hhmm, type UploadMeta } from "../lib/inbox";
 
 // ---------------------------------------------------------------------------
 // Types

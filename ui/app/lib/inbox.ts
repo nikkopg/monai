@@ -40,7 +40,7 @@ export type UploadMeta = {
   filename: string;
   kind: string;
   row_count: number;
-  invariant: string;
+  invariant: string | null;
   opening?: string | null;
   closing?: string | null;
   llm_read: boolean;
