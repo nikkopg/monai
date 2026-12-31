@@ -155,27 +155,15 @@ export default function ValueHistoryChart({
                   }}
                 />
               )}
-              {view === "value" ? (
-                <Line
-                  type="monotone"
-                  dataKey="total_market_value"
-                  stroke={tokens.color.chipGreenText}
-                  name="Portfolio value"
-                  strokeWidth={2.4}
-                  dot={false}
-                  activeDot={{ r: 3.5 }}
-                />
-              ) : (
-                <Line
-                  type="monotone"
-                  dataKey="total_pnl"
-                  stroke={pnlStroke}
-                  name="Unrealized P&L"
-                  strokeWidth={2.4}
-                  dot={false}
-                  activeDot={{ r: 3.5 }}
-                />
-              )}
+              <Line
+                type="monotone"
+                dataKey={key}
+                stroke={view === "value" ? tokens.color.chipGreenText : pnlStroke}
+                name={view === "value" ? "Portfolio value" : "Unrealized P&L"}
+                strokeWidth={2.4}
+                dot={false}
+                activeDot={{ r: 3.5 }}
+              />
             </LineChart>
           </ResponsiveContainer>
         </div>
