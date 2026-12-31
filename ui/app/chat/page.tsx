@@ -1082,7 +1082,8 @@ function ChatInner() {
     bumpSidebar();
   }
 
-  async function openThread(id: string) {
+  /** Empty the view for thread `id` (null: a new chat); returns this load's sequence number. */
+  function resetView(id: string | null): number {
     const seq = ++loadSeqRef.current;
     tokenBuf.cancel();
     setOpenSteps({});
@@ -1092,13 +1093,18 @@ function ChatInner() {
     loadedRef.current = id;
     endRun();
     setStopping(false);
-    setLoading(true);
+    setLoading(id !== null);
     setLoadError(false);
-    setNotFound(false);
     setMessages([]);
     setBoundary(null);
     setNote(null);
     resetExt();
+    return seq;
+  }
+
+  async function openThread(id: string) {
+    const seq = resetView(id);
+    setNotFound(false);
     const r = await fetchThread(id);
     if (seq !== loadSeqRef.current) return;
     setLoading(false);
@@ -1130,22 +1136,8 @@ function ChatInner() {
       void openThread(param);
       return;
     }
-    loadSeqRef.current++;
-    tokenBuf.cancel();
-    setOpenSteps({});
-    stream.detach();
-    att.clear();
-    setAttachOpen(false);
+    resetView(null);
     newThreadRef.current = null;
-    loadedRef.current = null;
-    endRun();
-    setStopping(false);
-    setLoading(false);
-    setLoadError(false);
-    setMessages([]);
-    setBoundary(null);
-    setNote(null);
-    resetExt();
     followingRef.current = true;
     setShowJump(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
