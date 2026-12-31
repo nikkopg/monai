@@ -14,7 +14,7 @@ class method; a nested function belongs to its enclosing unit) that
 What clears it: a scope marker in the same unit, an ALLOW entry (a read that must see every
 row, with the reason) or a PENDING entry (a write another phase scopes). A marker is an
 attribute of `scope` or a name imported from it among VISIBLE_ACCOUNT_IDS, OWNED_PLATFORM_IDS,
-OWNED_ACCOUNT_IDS, uid_params, visible_account_ids, owned_platform_ids, owned_account_ids,
+uid_params, visible_account_ids, owned_platform_ids, owned_account_ids,
 resolve_writable_account, proposal_audience, current_user_id, or any name starting require_; or the literal
 `:uid` inside a string constant of the unit. Setting a user (scope.as_user, CURRENT_USER_ID) is
 not scoping a read, so it is not a marker.
@@ -49,7 +49,7 @@ OWNED_MODELS = frozenset({
     "PortfolioValueHistory", "Thread", "Message", "Attachment", "Proposal", "PriceCache",
 })
 MARKERS = frozenset({
-    "VISIBLE_ACCOUNT_IDS", "OWNED_PLATFORM_IDS", "OWNED_ACCOUNT_IDS", "uid_params", "visible_account_ids",
+    "VISIBLE_ACCOUNT_IDS", "OWNED_PLATFORM_IDS", "uid_params", "visible_account_ids",
     "owned_platform_ids", "owned_account_ids", "resolve_writable_account", "proposal_audience", "current_user_id",
 })
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE")
@@ -88,7 +88,6 @@ ALLOW: dict = {
     ("scope.py", "require_transaction"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_holding"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_portfolio_event"): "the scope helper itself: this function is the scoping marker",
-    ("scope.py", "require_attachment"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "_proposal_scope_ids"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_proposal"): "the scope helper itself: this function is the scoping marker",
     ("main.py", "_closed_out"): "id-derived: the record came through scope.require_closed_position, its platform is the caller's",
@@ -265,7 +264,6 @@ def test_guard_flags_an_unscoped_read():
     assert flagged("def r(db):\n    return db.query(Account).filter(Account.id.in_(scope.visible_account_ids()))") == []
     assert flagged("def r(db, x):\n    scope.require_account(db, x)\n    return db.get(Account, x)") == []
     assert flagged("def r(db, x):\n    scope.resolve_writable_account(db, x)\n    return db.get(Account, x)") == []
-    assert flagged("def r(db, x):\n    return db.get(Account, x) and scope.OWNED_ACCOUNT_IDS") == []
 
 
 def test_allow_and_pending_entries_are_live():

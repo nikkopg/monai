@@ -64,10 +64,6 @@ VISIBLE_ACCOUNT_IDS = (
 )
 
 
-# Accounts the acting user owns: the authority for structural writes on an account (D-04).
-OWNED_ACCOUNT_IDS = "(SELECT a.id FROM accounts a WHERE a.owner_user_id = :uid)"
-
-
 # Platforms are never shared: the owner column is the whole predicate.
 OWNED_PLATFORM_IDS = "(SELECT p.id FROM platforms p WHERE p.owner_user_id = :uid)"
 
@@ -186,12 +182,6 @@ def require_thread(db, thread_id):
     from backend.models import Thread
 
     return _load(db, Thread, thread_id, "Thread", lambda d, r: r.user_id)
-
-
-def require_attachment(db, attachment_id):
-    from backend.models import Attachment, Thread
-
-    return _load(db, Attachment, attachment_id, "Attachment", lambda d, r: d.get(Thread, r.thread_id).user_id)
 
 
 def proposal_scope_ids(db, operation: str, payload: dict) -> list[int]:
