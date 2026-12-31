@@ -28,33 +28,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
-# ---------------------------------------------------------------------------
-# DB fixtures -- copied verbatim from
-# backend/tests_live_audit/test_investment_reconstruction.py (that file's own
-# convention is copy, not import/share).
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
+from backend.tests_live_audit.test_investment_reconstruction import _end_excl_for_month
 
 _LIVE_AUDIT_KEY = "live-audit-synthetic-key"
 
@@ -79,14 +53,6 @@ def _current_month() -> str:
     """The current-month bucket, resolved dynamically -- never a literal
     'YYYY-MM' string, so this file does not silently rot (T-22-19)."""
     return date.today().strftime("%Y-%m")
-
-
-def _end_excl_for_month(month: str) -> date:
-    """Exclusive month-end boundary for a 'YYYY-MM' string -- copied
-    verbatim from backend/tests_live_audit/test_investment_reconstruction.py, the same
-    half-open convention `_MONTH_SQL` uses."""
-    year, mon = (int(p) for p in month.split("-"))
-    return date(year + 1, 1, 1) if mon == 12 else date(year, mon + 1, 1)
 
 
 def _months_back_to_ledger_start(db_session) -> int:

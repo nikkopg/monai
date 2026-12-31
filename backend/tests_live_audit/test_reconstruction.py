@@ -20,35 +20,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 from sqlalchemy import text
 
 _SOURCE = "corrections_260620"
-
-# ---------------------------------------------------------------------------
-# DB fixtures — skip if Postgres not available (matches test_write_tools.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 
 # ---------------------------------------------------------------------------
 # backend/reconstruction.py — plan 20-02 (RECON-02, RECON-03)
