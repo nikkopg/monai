@@ -1492,7 +1492,7 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
             if tx.is_transfer:
                 skipped.append({"id": tx_id, "reason": "transfer leg — system-categorized"})
                 continue
-            apply_edit_transaction(db, tx_id, {"category": payload.category}, _transaction_snapshot(tx), allow_paired=False)
+            apply_edit_transaction(db, tx_id, {"category": payload.category}, _transaction_snapshot(tx))
         except ValueError as e:
             skipped.append({"id": tx_id, "reason": str(e)})
             continue

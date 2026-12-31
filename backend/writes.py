@@ -150,9 +150,7 @@ def _stored_date(db: Session, value: str) -> datetime:
     return db.execute(text("SELECT CAST(:d AS timestamp)"), {"d": datetime.fromisoformat(value)}).scalar_one()
 
 
-def apply_edit_transaction(
-    db: Session, tx_id: int, after: dict, before: dict | None, allow_paired: bool = False
-) -> Transaction:
+def apply_edit_transaction(db: Session, tx_id: int, after: dict, before: dict | None) -> Transaction:
     """Partial-update an existing transaction. None fields in `after` are left unchanged.
 
     `date` and `account` (a name, never created here) count only when they differ from the row; a
@@ -165,7 +163,7 @@ def apply_edit_transaction(
     """
     tx = scope.require_transaction(db, tx_id)  # a hidden id reads like a missing one (D-03)
     _refuse_locked_leg(db, tx)
-    if tx.transfer_pair_id is not None and not allow_paired:
+    if tx.transfer_pair_id is not None:
         raise ValueError(
             f"Transaction {tx_id} is one leg of transfer pair {tx.transfer_pair_id} — "
             "use the pair-aware transfer function, or pass allow_paired=True (D-04)"
