@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { extractDetail } from "../lib/api";
+import { send } from "../lib/api";
 import { PASSWORD_ERRORS, passwordProblem } from "../lib/password";
 import { tokens, card, input, btn, btnGhost, notice } from "../styles";
 import CategoryManager from "./CategoryManager";
@@ -17,21 +17,16 @@ import PlatformManager, { type Platform } from "../investments/PlatformManager";
 import { setHideAmounts, useHideAmounts } from "../components/HideAmounts";
 
 // ---------------------------------------------------------------------------
-// Settings page — v1.1 "paper" redesign. Same three independently-saveable
-// cards (Model, Preferences; API Keys and the provider switch went with
-// Claude/OpenAI in 261122-rmp), same GET/PUT
+// Settings page — v1.1 "paper" redesign. Model saves with its own button, Hide
+// amounts saves on change; same GET/PUT
 // /api/settings wiring (the catch-all proxy injects MONAI_API_KEY server-side).
 // The live-refresh toggle from
 // the mockup is intentionally omitted — there is no backend field for it and
 // this milestone is presentation-only (a non-persisting toggle would be fake).
 // ---------------------------------------------------------------------------
 
-// llm_model and price_data_source are null for a non-admin (D-18).
-type SettingsOut = {
-  llm_model: string | null;
-  base_currency: string;
-  price_data_source: string | null;
-};
+// llm_model is null for a non-admin (D-18).
+type SettingsOut = { llm_model: string | null };
 
 type SaveState = {
   status: "idle" | "saving" | "success" | "error";
@@ -64,14 +59,7 @@ export default function SettingsPage() {
     status: "idle",
   });
 
-
-
-  const [baseCurrency, setBaseCurrency] = useState("IDR");
-  const [priceDataSource, setPriceDataSource] = useState("coingecko");
-  const [preferencesState, setPreferencesState] = useState<SaveState>({
-    status: "idle",
-  });
-  // Hide amounts is saved at once on change, to the account (D-17), not with Save Preferences.
+  // Hide amounts is saved at once on change, to the account (D-17).
   const [hideAmounts] = useHideAmounts();
   const [hideState, setHideState] = useState<SaveState>({ status: "idle" });
 
@@ -150,8 +138,6 @@ export default function SettingsPage() {
       }
       const data: SettingsOut = await r.json();
       if (typeof data.llm_model === "string") setModel(data.llm_model);
-      setBaseCurrency(data.base_currency);
-      if (typeof data.price_data_source === "string") setPriceDataSource(data.price_data_source);
     } catch {
       setLoadError(true);
     }
@@ -184,45 +170,11 @@ export default function SettingsPage() {
     return stop;
   }, []);
 
-  async function putSettings(
-    body: Record<string, string>,
-    setState: (s: SaveState) => void
-  ): Promise<boolean> {
-    setState({ status: "saving" });
-    try {
-      const r = await fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!r.ok) {
-        setState({ status: "error", message: await extractDetail(r) });
-        return false;
-      }
-      setState({ status: "success" });
-      return true;
-    } catch (e) {
-      setState({
-        status: "error",
-        message: e instanceof Error ? e.message : "network error",
-      });
-      return false;
-    }
-  }
-
   async function saveModel(e: React.FormEvent) {
     e.preventDefault();
-    setModelState({ status: "idle" });
-    await putSettings({ llm_model: model }, setModelState);
-  }
-
-  async function savePreferences(e: React.FormEvent) {
-    e.preventDefault();
-    setPreferencesState({ status: "idle" });
-    await putSettings(
-      { base_currency: baseCurrency, price_data_source: priceDataSource },
-      setPreferencesState
-    );
+    setModelState({ status: "saving" });
+    const err = await send("/api/settings", "PUT", { llm_model: model });
+    setModelState(err === null ? { status: "success" } : { status: "error", message: err });
   }
 
   async function changeHideAmounts(next: boolean) {
@@ -353,7 +305,7 @@ export default function SettingsPage() {
           {/* Card 4: Preferences */}
           <div style={{ ...card, marginBottom: 0 }}>
             <h2 style={cardTitle}>Preferences</h2>
-            <div style={{ marginTop: 8, paddingBottom: isAdmin === true ? 16 : 0, marginBottom: isAdmin === true ? 16 : 0, borderBottom: isAdmin === true ? `1px solid ${tokens.color.borderInner}` : "none" }}>
+            <div style={{ marginTop: 8 }}>
               <label style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44, fontSize: "var(--fs-body, 13px)", cursor: "pointer" }}>
                 <input
                   type="checkbox"
@@ -369,57 +321,6 @@ export default function SettingsPage() {
               </div>
               {statusMessage(hideState)}
             </div>
-            {/* Base currency and price source are server-wide: admin only (D-18). */}
-            {isAdmin === true && (
-              <form onSubmit={savePreferences}>
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
-                    gap: 16,
-                    marginTop: 8,
-                    marginBottom: 18,
-                  }}
-                >
-                  <div>
-                    <label htmlFor="set-base-currency" style={fieldLabel}>Base currency</label>
-                    <input
-                      id="set-base-currency"
-                      style={input}
-                      type="text"
-                      value={baseCurrency}
-                      onChange={(e) => setBaseCurrency(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="set-price-source" style={fieldLabel}>Price data source</label>
-                    <select
-                      id="set-price-source"
-                      style={input}
-                      value={priceDataSource}
-                      onChange={(e) => setPriceDataSource(e.target.value)}
-                    >
-                      <option value="coingecko">coingecko</option>
-                      <option value="yfinance">yfinance</option>
-                      <option value="manual">manual</option>
-                    </select>
-                  </div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <button
-                    className="tap44"
-                    style={saveBtn(preferencesState)}
-                    type="submit"
-                    disabled={preferencesState.status === "saving"}
-                  >
-                    {preferencesState.status === "saving"
-                      ? "Saving…"
-                      : "Save Preferences"}
-                  </button>
-                  {statusMessage(preferencesState)}
-                </div>
-              </form>
-            )}
           </div>
         </>
       )}
