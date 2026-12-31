@@ -767,28 +767,9 @@ def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Sessi
 
 @app.post("/portfolio-events/funded-buy", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db: Session = Depends(get_session)):
-    """Direct (non-agent) funded 'buy' — cash leg + portfolio event (CHAT-09/XFER-03).
-
-    Coerces quantity/price/cash_amount to float before calling apply_add_funded_buy
-    (see LOAD-BEARING comment below) — apply_add_transaction/apply_add_portfolio_event
-    write their `after` dict straight into AuditLog.after (JSONB), so a raw Decimal
-    would break serialization even on this non-proposal REST path.
-    """
-    # LOAD-BEARING: coerce to float, not Decimal — apply_add_funded_buy builds an
-    # inner after-dict that flows straight into AuditLog.after (JSONB); a raw
-    # Decimal there raises TypeError on write (auditlog-decimal-json-gotcha).
-    # float is JSON-serializable and still supports the primitive's own abs()/
-    # negation, matching 14-02's propose_add_funded_buy convention exactly.
-    after = {
-        "source_account_name": payload.source_account_name, "platform_id": payload.platform_id,
-        "ticker": payload.ticker, "quantity": float(payload.quantity), "price": float(payload.price),
-        "cash_amount": float(payload.cash_amount), "cash_currency": payload.cash_currency,
-        "event_currency": payload.event_currency, "date": payload.date,
-        "notes": payload.notes, "asset_type": payload.asset_type,
-        "fee": float(payload.fee) if payload.fee else None, "fee_kind": payload.fee_kind,
-        # mode="json" turns Decimal and date into strings, which AuditLog can serialize
-        "bond": payload.bond.model_dump(mode="json") if payload.bond else None,
-    }
+    """Direct (non-agent) funded 'buy' — cash leg + portfolio event (CHAT-09/XFER-03)."""
+    # LOAD-BEARING: mode="json" gives floats and strings, never a Decimal, which AuditLog's JSON can't hold.
+    after = payload.model_dump(mode="json")
     try:
         result = apply_add_funded_buy(db, after)
     except ValueError as e:
@@ -803,15 +784,7 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
 @app.post("/portfolio-events/funded-sell", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Direct (non-agent) funded 'sell' — cash leg + portfolio event (CHAT-09/XFER-03)."""
-    # LOAD-BEARING: float, not Decimal — see create_funded_buy's comment above.
-    after = {
-        "source_account_name": payload.source_account_name, "platform_id": payload.platform_id,
-        "ticker": payload.ticker, "quantity": float(payload.quantity), "price": float(payload.price),
-        "cash_amount": float(payload.cash_amount), "cash_currency": payload.cash_currency,
-        "event_currency": payload.event_currency, "date": payload.date,
-        "notes": payload.notes, "asset_type": payload.asset_type,
-        "fee": float(payload.fee) if payload.fee else None, "fee_kind": payload.fee_kind,
-    }
+    after = payload.model_dump(mode="json")  # LOAD-BEARING: no Decimal, see create_funded_buy
     try:
         result = apply_add_funded_sell(db, after)
     except ValueError as e:
