@@ -198,20 +198,18 @@ export default function InvestmentsPage() {
     load();
   }, [load]);
 
-  const loadHistory = useCallback(async (range: "1M" | "3M" | "All") => {
-    try {
-      const res = await fetch(`/api/investments/history?range=${range}`);
-      if (!res.ok) throw new Error("fetch failed");
-      const body = await res.json();
-      setHistory(body.points ?? []);
-    } catch {
-      setHistory([]);
-    }
-  }, []);
-
   useEffect(() => {
-    loadHistory(historyRange);
-  }, [loadHistory, historyRange]);
+    (async () => {
+      try {
+        const res = await fetch(`/api/investments/history?range=${historyRange}`);
+        if (!res.ok) throw new Error("fetch failed");
+        const body = await res.json();
+        setHistory(body.points ?? []);
+      } catch {
+        setHistory([]);
+      }
+    })();
+  }, [historyRange]);
 
   const refreshPrices = useCallback(async () => {
     setRefreshing(true);
@@ -224,12 +222,6 @@ export default function InvestmentsPage() {
       setRefreshing(false);
     }
   }, [load]);
-
-  const platformOptions: PlatformOption[] = platforms.map((p) => ({
-    id: p.id,
-    name: p.name,
-    currency: p.currency,
-  }));
 
   // Active holdings only (D-04: zero-qty drops off the active list).
   const activeGroups =
@@ -870,15 +862,7 @@ export default function InvestmentsPage() {
                                 </span>
                               )}
                               {h.asset_type === "bond" ? (
-                                <BondLine
-                                  bond={
-                                    h.bond ?? {
-                                      rate: null, floating: null, pay_day: null, maturity_date: null,
-                                      tax_pct: null, coupon_account_id: null, coupon_account_name: null,
-                                      gross: null, tax: null, net: null, next_coupon_date: null, upcoming: [],
-                                    }
-                                  }
-                                />
+                                <BondLine bond={h.bond ?? null} />
                               ) : (
                                 <StalenessBadge
                                   fetchedAt={h.price_fetched_at}
@@ -1035,7 +1019,7 @@ export default function InvestmentsPage() {
 
       {showEvent && (
         <HoldingModal
-          platforms={platformOptions}
+          platforms={platforms}
           positions={(summary?.groups ?? []).flatMap((g) =>
             g.platform_id === null
               ? []
@@ -1053,7 +1037,7 @@ export default function InvestmentsPage() {
       {overrideOpen && (
         <HoldingOverrideModal
           editingHolding={editingHolding}
-          platforms={platformOptions}
+          platforms={platforms}
           onClose={() => setOverrideOpen(false)}
           onSaved={load}
         />

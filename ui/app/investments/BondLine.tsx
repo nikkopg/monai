@@ -33,8 +33,8 @@ const muted: React.CSSProperties = {
   whiteSpace: "normal",
 };
 
-export function BondLine({ bond }: { bond: BondInfo }) {
-  const hasTerms = bond.rate != null;
+export function BondLine({ bond }: { bond: BondInfo | null }) {
+  const hasTerms = bond?.rate != null;
   return (
     <>
       <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 2 }}>
