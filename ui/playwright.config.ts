@@ -4,19 +4,10 @@ import { defineConfig, devices } from "@playwright/test";
 
 import fake from "./e2e/support/fake-auth-backend.cjs";
 
-// Sandbox note: Chromium is preinstalled at PLAYWRIGHT_BROWSERS_PATH
-// (/opt/pw-browsers) with PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 set — do NOT run
-// `playwright install`. We prefer the default channel resolver first and only
-// fall back to an explicit executablePath if a candidate path actually exists
-// (WR-08: the old config pinned a hard-coded path that doesn't exist on every
-// machine, so `browserType.launch` failed 9/9). If none of the candidates
-// exist we leave executablePath undefined and let Playwright's own resolver
-// find the installed browser cache.
-const chromiumCandidates = [
-  process.env.PLAYWRIGHT_CHROMIUM_PATH,
-  "/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
-].filter((p): p is string => Boolean(p));
-const chromiumPath = chromiumCandidates.find((p) => existsSync(p));
+// PLAYWRIGHT_CHROMIUM_PATH overrides the browser. If it is unset or missing on
+// disk, Playwright's own resolver finds the installed browser.
+const envChromium = process.env.PLAYWRIGHT_CHROMIUM_PATH;
+const chromiumPath = envChromium && existsSync(envChromium) ? envChromium : undefined;
 
 // Dedicated e2e port (WR-08): the app's own dev script serves :3001, which a
 // stale pre-Phase-18 Docker frontend also occupies — `reuseExistingServer`
