@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { send } from "../lib/api";
 import { tokens, input } from "../styles";
 import { unpinned } from "../chat/extLabels";
 import {
@@ -17,9 +18,7 @@ import {
   panelBox,
   panelHeading,
   warmBox,
-  errDetail,
   serverUrl,
-  putJson,
 } from "./mcpShared";
 
 // ---------------------------------------------------------------------------
@@ -161,19 +160,9 @@ export default function McpServerForm(props: {
       env: stdio ? clean(env) : [],
       acknowledged_local_read: ack,
     };
-    let fail = "";
-    try {
-      const r = editing
-        ? await putJson(serverUrl(server.id), body)
-        : await fetch("/api/mcp-servers", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-          });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = editing
+      ? await send(serverUrl(server.id), "PUT", body)
+      : await send("/api/mcp-servers", "POST", body);
     setBusy(false);
     if (fail) setError(`Couldn't save ${name || "the server"}: ${fail}. Nothing was changed.`);
     else onSaved(name);

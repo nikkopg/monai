@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { send } from "../lib/api";
 import { tokens, card, btn } from "../styles";
 import ListState from "./ListState";
 import {
@@ -206,13 +207,7 @@ export default function SkillsCard() {
   async function disable(name: string) {
     setDisabling(name);
     setRowErr((e) => ({ ...e, [name]: "" }));
-    let fail = "";
-    try {
-      const r = await putJson(url(name), { enabled: false });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(url(name), "PUT", { enabled: false });
     if (fail) {
       setRowErr((er) => ({ ...er, [name]: `Couldn't disable ${name}: ${fail}. Nothing was changed.` }));
     } else {

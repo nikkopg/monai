@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { send } from "../lib/api";
 import { tokens } from "../styles";
 import {
   type McpServer,
@@ -159,13 +160,7 @@ export default function McpToolReview(props: {
     const prev = policies[tool] ?? "ask";
     setPolicies((p) => ({ ...p, [tool]: next }));
     setToolErr((e) => ({ ...e, [tool]: "" }));
-    let fail = "";
-    try {
-      const r = await putJson(`${serverUrl(server.id)}/tools/${encodeURIComponent(tool)}`, { policy: next });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(`${serverUrl(server.id)}/tools/${encodeURIComponent(tool)}`, "PUT", { policy: next });
     if (fail) {
       setPolicies((p) => ({ ...p, [tool]: prev }));
       setToolErr((e) => ({ ...e, [tool]: `Couldn't change ${tool}: ${fail}. It stays on ${POLICY_TEXT[prev]}.` }));

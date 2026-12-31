@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { send } from "../lib/api";
 import { tokens, card, dangerBtn } from "../styles";
 import ListState from "./ListState";
 import McpServerForm, { UnpinnedWarning } from "./McpServerForm";
@@ -20,7 +21,6 @@ import {
   warmBox,
   errDetail,
   serverUrl,
-  putJson,
 } from "./mcpShared";
 
 // ---------------------------------------------------------------------------
@@ -102,13 +102,7 @@ export default function ExternalMcpCard() {
   async function disable(s: McpServer) {
     setDisabling(s.slug);
     setRowErr((e) => ({ ...e, [s.slug]: "" }));
-    let fail = "";
-    try {
-      const r = await putJson(`${serverUrl(s.id)}/enabled`, { enabled: false });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(`${serverUrl(s.id)}/enabled`, "PUT", { enabled: false });
     if (fail) {
       setRowErr((e) => ({ ...e, [s.slug]: `Couldn't disable ${s.slug}: ${fail}. Nothing was changed.` }));
     } else {
@@ -123,13 +117,7 @@ export default function ExternalMcpCard() {
   async function remove(s: McpServer) {
     setDeleting(true);
     setDeleteErr("");
-    let fail = "";
-    try {
-      const r = await fetch(serverUrl(s.id), { method: "DELETE" });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(serverUrl(s.id), "DELETE");
     setDeleting(false);
     if (fail) {
       setDeleteErr(`Couldn't delete ${s.slug}: ${fail}. Nothing was changed.`);
