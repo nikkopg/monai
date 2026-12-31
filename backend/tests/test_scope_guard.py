@@ -68,7 +68,6 @@ def _is_marker(name: str) -> bool:
 ALLOW: dict = {
     ("prices.py", "refresh_all_prices"): "system job: fetches every user's tickers once (D-11a)",
     ("prices.py", "_latest_price_row"): "owner-blind staleness check by design (D-20a)",
-    ("portfolio.py", "_realized_for_position"): "id-derived: keyed by a position the caller already scoped",
     ("portfolio.py", "_latest_price"): "owner-aware by the platform owner passed in (D-19)",
     ("ext_calls.py", "guard_secrets"): "outbound secret guard must see every pending token",
     ("query.py", "_extract_proposals"): "id-derived: ids come from the user's own run",
@@ -90,7 +89,7 @@ ALLOW: dict = {
     ("scope.py", "_proposal_scope_ids"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_proposal"): "the scope helper itself: this function is the scoping marker",
     ("main.py", "_closed_out"): "id-derived: the record came through scope.require_closed_position, its platform is the caller's",
-    ("portfolio.py", "recompute_holding_from_events"): "id-derived: the (ticker, platform) slice of a platform the caller loaded through scope.require_platform",
+    ("portfolio.py", "_scan_ledger"): "id-derived: the (ticker, platform) slice of a platform or position the caller already scoped",
     ("writes.py", "_holding"): "id-derived: every caller loaded the platform or event through scope.require_* first",
     ("writes.py", "_ledger"): "id-derived: every caller loaded the platform or event through scope.require_* first",
     ("writes.py", "_check_position_target"): "id-derived: the platform came through scope.require_platform",

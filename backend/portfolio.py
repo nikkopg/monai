@@ -60,6 +60,96 @@ def filled_quantity(ev: PortfolioEvent) -> Decimal:
     return ev.quantity + ev.fee if ev.event_type == "buy" else ev.quantity - ev.fee
 
 
+def _scan_ledger(db: Session, ticker: str, platform_id: int) -> tuple[Holding | None, str, dict]:
+    """The one average-cost scan of a position's events, in (date, id) order. Writes nothing.
+
+    Returns (holding or None, the position's currency, numbers). `numbers` holds quantity,
+    avg_cost, realized_pnl, dividend_total (IDR) and native_avg_cost, all None when an event's
+    FX rate is missing. Scoped to (ticker, platform_id), so the same ticker on two platforms
+    never mixes.
+
+    native_avg_cost (quick 261108-d2c): the same average-cost rule run on the
+    events' own native prices, or None unless every event is in the holding's
+    currency and the ledger quantity equals the holding's. A trade fee enters it
+    the same way as the IDR cost (fee value added to a buy, no rate).
+    """
+    events = db.scalars(
+        select(PortfolioEvent)
+        .where(PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id)
+        .order_by(PortfolioEvent.date, PortfolioEvent.id)
+    ).all()
+
+    holding = db.query(Holding).filter(
+        Holding.ticker == ticker, Holding.platform_id == platform_id
+    ).one_or_none()
+    # Fallback currency for events that omit one (schema default is IDR, but
+    # an existing holding's currency is the authoritative fallback). For a
+    # brand-new position, the FIRST event's own currency (if stamped) becomes
+    # the position's currency — not a hardcoded IDR default, or a USD-only
+    # position's opening buy would silently mis-resolve to IDR (T-07-02-CUR).
+    default_currency = (
+        holding.currency if holding is not None
+        else (events[0].currency if events and events[0].currency else "IDR")
+    )
+
+    qty = Decimal("0")
+    total_cost = Decimal("0")  # cost basis of the currently-open quantity, IDR
+    realized_pnl = Decimal("0")
+    dividend_total = Decimal("0")
+    native_cost = Decimal("0")  # same cost basis in the position's own currency
+    all_native = holding is not None  # every event in the holding's currency
+
+    for ev in events:
+        ev_currency = ev.currency or default_currency
+        rate = fx.get_rate(ev_currency, "IDR", ev.date, db)
+        if rate is None:
+            # Vendor outage/gap — propagate None, never fabricate rate=1.0.
+            return holding, default_currency, dict.fromkeys(
+                ("quantity", "avg_cost", "realized_pnl", "dividend_total", "native_avg_cost")
+            )
+        native_amount = ev.price * ev.quantity
+        idr_amount = native_amount * rate
+        if holding is not None and ev_currency != holding.currency:
+            all_native = False
+
+        if ev.event_type in ("buy", "deposit"):  # a CASH deposit adds quantity at its date's rate
+            total_cost += idr_amount
+            native_cost += native_amount
+            if ev.fee is not None:
+                total_cost += fee_value(ev) * rate
+                native_cost += fee_value(ev)
+            qty += ev.quantity
+        elif ev.event_type == "sell":
+            avg_cost = (total_cost / qty) if qty > 0 else Decimal("0")
+            realized_pnl += (ev.price * rate - avg_cost) * ev.quantity
+            if ev.fee is not None:
+                realized_pnl -= fee_value(ev) * rate
+            # avg_cost UNCHANGED by a sell (D-02): reduce the pool proportionally
+            # rather than re-deriving avg_cost from a smaller basis.
+            total_cost -= avg_cost * ev.quantity
+            native_cost -= ((native_cost / qty) if qty > 0 else Decimal("0")) * ev.quantity
+            qty -= ev.quantity
+        elif ev.event_type == "dividend":
+            # Dividends fold into realized return (D-02); qty/cost untouched.
+            # Convention: quantity=1, price=amount for a lump-sum dividend.
+            realized_pnl += idr_amount
+            dividend_total += idr_amount
+
+    avg_cost = (total_cost / qty) if qty > 0 else Decimal("0")
+    native_avg_cost = (
+        native_cost / qty
+        if events and all_native and qty > 0 and qty == holding.quantity
+        else None
+    )
+    return holding, default_currency, {
+        "quantity": qty,
+        "avg_cost": avg_cost,
+        "realized_pnl": realized_pnl,
+        "dividend_total": dividend_total,
+        "native_avg_cost": native_avg_cost,
+    }
+
+
 def recompute_holding_from_events(db: Session, ticker: str, platform_id: int) -> dict:
     """D-01/D-02: rebuild a position's state from its event ledger.
 
@@ -91,84 +181,24 @@ def recompute_holding_from_events(db: Session, ticker: str, platform_id: int) ->
     Returns: {ticker, quantity, avg_cost, realized_pnl, dividend_total}, all
     None if an FX rate could not be resolved for one of the ledger's events.
     """
-    events = db.scalars(
-        select(PortfolioEvent)
-        .where(PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id)
-        .order_by(PortfolioEvent.date, PortfolioEvent.id)
-    ).all()
+    holding, currency, scan = _scan_ledger(db, ticker, platform_id)
+    if scan["quantity"] is not None:  # None: a rate is missing, leave the holding alone
+        if holding is None:
+            db.add(Holding(
+                ticker=ticker, quantity=scan["quantity"], avg_cost=scan["avg_cost"], currency=currency,
+                platform_id=platform_id,
+            ))
+        else:
+            holding.quantity = scan["quantity"]
+            holding.avg_cost = scan["avg_cost"]
+    return {"ticker": ticker, **{k: scan[k] for k in ("quantity", "avg_cost", "realized_pnl", "dividend_total")}}
 
-    holding = db.query(Holding).filter(
-        Holding.ticker == ticker, Holding.platform_id == platform_id
-    ).one_or_none()
-    # Fallback currency for events that omit one (schema default is IDR, but
-    # an existing holding's currency is the authoritative fallback). For a
-    # brand-new position, the FIRST event's own currency (if stamped) becomes
-    # the position's currency — not a hardcoded IDR default, or a USD-only
-    # position's opening buy would silently mis-resolve to IDR (T-07-02-CUR).
-    default_currency = (
-        holding.currency if holding is not None
-        else (events[0].currency if events and events[0].currency else "IDR")
-    )
 
-    qty = Decimal("0")
-    total_cost = Decimal("0")  # cost basis of the currently-open quantity, IDR
-    realized_pnl = Decimal("0")
-    dividend_total = Decimal("0")
-
-    for ev in events:
-        ev_currency = ev.currency or default_currency
-        rate = fx.get_rate(ev_currency, "IDR", ev.date, db)
-        if rate is None:
-            # Vendor outage/gap — propagate None, never fabricate rate=1.0.
-            return {
-                "ticker": ticker,
-                "quantity": None,
-                "avg_cost": None,
-                "realized_pnl": None,
-                "dividend_total": None,
-            }
-        native_amount = ev.price * ev.quantity
-        idr_amount = native_amount * rate
-
-        if ev.event_type in ("buy", "deposit"):  # a CASH deposit adds quantity at its date's rate
-            total_cost += idr_amount
-            if ev.fee is not None:
-                total_cost += fee_value(ev) * rate
-            qty += ev.quantity
-        elif ev.event_type == "sell":
-            avg_cost = (total_cost / qty) if qty > 0 else Decimal("0")
-            realized_pnl += (ev.price * rate - avg_cost) * ev.quantity
-            if ev.fee is not None:
-                realized_pnl -= fee_value(ev) * rate
-            # avg_cost UNCHANGED by a sell (D-02): reduce the pool proportionally
-            # rather than re-deriving avg_cost from a smaller basis.
-            total_cost -= avg_cost * ev.quantity
-            qty -= ev.quantity
-        elif ev.event_type == "dividend":
-            # Dividends fold into realized return (D-02); qty/cost untouched.
-            # Convention: quantity=1, price=amount for a lump-sum dividend.
-            realized_pnl += idr_amount
-            dividend_total += idr_amount
-
-    avg_cost = (total_cost / qty) if qty > 0 else Decimal("0")
-
-    if holding is None:
-        holding = Holding(
-            ticker=ticker, quantity=qty, avg_cost=avg_cost, currency=default_currency,
-            platform_id=platform_id,
-        )
-        db.add(holding)
-    else:
-        holding.quantity = qty
-        holding.avg_cost = avg_cost
-
-    return {
-        "ticker": ticker,
-        "quantity": qty,
-        "avg_cost": avg_cost,
-        "realized_pnl": realized_pnl,
-        "dividend_total": dividend_total,
-    }
+def _realized_for_position(db: Session, ticker: str, platform_id: int) -> dict:
+    """Realized P&L, dividend total (IDR) and native average cost of a position, WITHOUT
+    writing the holding: the summary is a pure read. All None on a rate gap (CR-01)."""
+    scan = _scan_ledger(db, ticker, platform_id)[2]
+    return {k: scan[k] for k in ("realized_pnl", "dividend_total", "native_avg_cost")}
 
 
 def unrealized_pnl(
@@ -501,85 +531,3 @@ def value_history_series(db: Session, range_param: str = "All") -> list[dict]:
         bucket["total_pnl"] += r.market_value - r.cost_basis
 
     return [by_date[d] for d in sorted(by_date)]
-
-
-def _realized_for_position(db: Session, ticker: str, platform_id: int) -> dict:
-    """Realized P&L + dividend total (IDR) for a (ticker, platform_id) position
-    WITHOUT mutating the holding.
-
-    Mirrors recompute's ledger scan but is read-only (the summary must not
-    write). Kept private — the public recompute is the write path. Scoped to
-    the position's platform_id (Quick 260711-rb2) so the same ticker on two
-    platforms never double-counts each other's realized P&L.
-
-    CR-01: each event's native price is FX-converted to IDR at the trade-date
-    rate, identically to recompute_holding_from_events — otherwise a non-IDR
-    position's realized P&L would sum raw foreign magnitudes into an IDR total.
-    On a rate gap the whole position returns None (never fabricate a number),
-    matching recompute's None-propagation.
-
-    native_avg_cost (quick 261108-d2c): the same average-cost rule run on the
-    events' own native prices, or None unless every event is in the holding's
-    currency and the ledger quantity equals the holding's. A trade fee enters it
-    the same way as the IDR cost (fee value added to a buy, no rate).
-    """
-    events = db.scalars(
-        select(PortfolioEvent)
-        .where(PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id)
-        .order_by(PortfolioEvent.date, PortfolioEvent.id)
-    ).all()
-
-    holding = db.query(Holding).filter(
-        Holding.ticker == ticker, Holding.platform_id == platform_id
-    ).one_or_none()
-    default_currency = (
-        holding.currency if holding is not None
-        else (events[0].currency if events and events[0].currency else "IDR")
-    )
-
-    qty = Decimal("0")
-    total_cost = Decimal("0")  # cost basis of the currently-open quantity, IDR
-    realized_pnl = Decimal("0")
-    dividend_total = Decimal("0")
-    native_cost = Decimal("0")  # same cost basis in the position's own currency
-    all_native = holding is not None  # every event in the holding's currency
-
-    for ev in events:
-        ev_currency = ev.currency or default_currency
-        rate = fx.get_rate(ev_currency, "IDR", ev.date, db)
-        if rate is None:
-            # Vendor outage/gap — propagate None, never fabricate rate=1.0.
-            return {"realized_pnl": None, "dividend_total": None, "native_avg_cost": None}
-        idr_amount = ev.price * ev.quantity * rate
-        if holding is not None and ev_currency != holding.currency:
-            all_native = False
-
-        if ev.event_type in ("buy", "deposit"):  # a CASH deposit adds quantity at its date's rate
-            total_cost += idr_amount
-            native_cost += ev.price * ev.quantity
-            if ev.fee is not None:
-                total_cost += fee_value(ev) * rate
-                native_cost += fee_value(ev)
-            qty += ev.quantity
-        elif ev.event_type == "sell":
-            avg_cost = (total_cost / qty) if qty > 0 else Decimal("0")
-            realized_pnl += (ev.price * rate - avg_cost) * ev.quantity
-            if ev.fee is not None:
-                realized_pnl -= fee_value(ev) * rate
-            total_cost -= avg_cost * ev.quantity
-            native_cost -= ((native_cost / qty) if qty > 0 else Decimal("0")) * ev.quantity
-            qty -= ev.quantity
-        elif ev.event_type == "dividend":
-            realized_pnl += idr_amount
-            dividend_total += idr_amount
-
-    native_avg_cost = (
-        native_cost / qty
-        if events and all_native and qty > 0 and qty == holding.quantity
-        else None
-    )
-    return {
-        "realized_pnl": realized_pnl,
-        "dividend_total": dividend_total,
-        "native_avg_cost": native_avg_cost,
-    }
