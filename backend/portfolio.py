@@ -26,10 +26,10 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from backend import fx
+from backend import fx, scope
 from backend.bonds import bond_info
 from backend.models import (
     Account,
@@ -185,16 +185,20 @@ def unrealized_pnl(
     return (current_price - avg_cost) * qty
 
 
-def _latest_price(db: Session, ticker: str) -> PriceCache | None:
+def _latest_price(db: Session, ticker: str, owner_user_id: int) -> PriceCache | None:
     """Most-recent price_cache row for a ticker (by fetched_at, id), or None.
 
     All prices (fetched or manual) flow through price_cache, so this is the one
-    read path for "current price". Plan 04 populates fresh rows; this slice
-    reads whatever is already there (or None -> "no price yet").
+    read path for "current price". Fetched rows (owner NULL) are shared; a manual
+    row counts only for the user who set it, so the caller passes the holding's
+    platform owner (D-19).
     """
     return db.scalars(
         select(PriceCache)
-        .where(PriceCache.ticker == ticker)
+        .where(
+            PriceCache.ticker == ticker,
+            or_(PriceCache.owner_user_id.is_(None), PriceCache.owner_user_id == owner_user_id),
+        )
         .order_by(PriceCache.fetched_at.desc(), PriceCache.id.desc())
         .limit(1)
     ).first()
@@ -235,8 +239,9 @@ def portfolio_summary(db: Session, usd_view: bool = False) -> dict:
        asset_type_groups: [{asset_type, total_value}],
        total_value, total_unrealized_pnl, total_realized_pnl, as_of}
     """
-    holdings = db.query(Holding).order_by(Holding.ticker).all()
-    platforms = {p.id: p for p in db.query(Platform).all()}
+    owned = scope.owned_platform_ids()
+    holdings = db.query(Holding).filter(Holding.platform_id.in_(owned)).order_by(Holding.ticker).all()
+    platforms = {p.id: p for p in db.query(Platform).filter(Platform.id.in_(owned)).all()}
     today = fx._jakarta_today()  # the date fx.spot_stale_ok names in net_worth's rate note
 
     usd_rate = usd_rate_date = None
@@ -255,7 +260,7 @@ def portfolio_summary(db: Session, usd_view: bool = False) -> dict:
     total_unrealized = Decimal("0")
     total_realized = Decimal("0")
 
-    names = {a.id: a.name for a in db.query(Account).all()} if any(h.asset_type == "bond" for h in holdings) else {}
+    names = {a.id: a.name for a in db.query(Account).filter(Account.id.in_(scope.visible_account_ids())).all()} if any(h.asset_type == "bond" for h in holdings) else {}
 
     for h in holdings:
         if h.asset_type in ("cash", "bond"):
@@ -272,7 +277,7 @@ def portfolio_summary(db: Session, usd_view: bool = False) -> dict:
             # false "stale" badge from _price_is_stale(None, 'cash').
             is_stale = rate is None
         else:
-            price_row = _latest_price(db, h.ticker)
+            price_row = _latest_price(db, h.ticker, platforms[h.platform_id].owner_user_id)
             current_price = price_row.price if price_row is not None else None
             current_value = (
                 current_price * h.quantity if current_price is not None else None
@@ -352,7 +357,9 @@ def portfolio_summary(db: Session, usd_view: bool = False) -> dict:
 
     # Closed positions keep what they earned: their records join the total.
     total_realized += db.scalar(
-        select(func.coalesce(func.sum(ClosedPosition.realized_pnl), 0))
+        select(func.coalesce(func.sum(ClosedPosition.realized_pnl), 0)).where(
+            ClosedPosition.owner_user_id == scope.current_user_id()
+        )
     )
 
     # Stable order: real platforms first (by name), unassigned last.
@@ -397,14 +404,17 @@ def snapshot_all_holdings(db: Session) -> dict:
     rate=1.0) — counted the same as any other skip.
 
     Per-holding work is wrapped in try/except so one ticker's failure never
-    aborts the whole snapshot or the scheduler thread (T-05-06-DEG). Does NOT
+    aborts the whole snapshot or the scheduler thread (T-05-06-DEG). Acts for the
+    user in context and reads only that user's platforms (D-21). Does NOT
     commit — the caller (the daily job) owns the transaction boundary.
 
     Returns {written, skipped, failed} counts.
     """
     today = date.today()
     written = skipped = failed = 0
-    for h in db.query(Holding).all():
+    # D-21: the acting user's platforms only, so a run writes only that user's rows.
+    uid = scope.current_user_id()
+    for h in db.query(Holding).filter(Holding.platform_id.in_(scope.owned_platform_ids())).all():
         try:
             exists = db.scalars(
                 select(PortfolioValueHistory).where(
@@ -435,12 +445,13 @@ def snapshot_all_holdings(db: Session) -> dict:
                         cost_basis=h.avg_cost * h.quantity,
                         currency="IDR",
                         platform_id=h.platform_id,
+                        owner_user_id=uid,
                     )
                 )
                 written += 1
                 continue
 
-            price_row = _latest_price(db, h.ticker)
+            price_row = _latest_price(db, h.ticker, uid)
             if price_row is None:
                 skipped += 1
                 continue
@@ -454,6 +465,7 @@ def snapshot_all_holdings(db: Session) -> dict:
                     cost_basis=h.avg_cost * h.quantity,
                     currency="IDR",
                     platform_id=h.platform_id,
+                    owner_user_id=uid,
                 )
             )
             written += 1
@@ -485,7 +497,9 @@ def value_history_series(db: Session, range_param: str = "All") -> list[dict]:
         raise ValueError(f"unknown range: {range_param!r}")
 
     rows = db.scalars(
-        select(PortfolioValueHistory).order_by(PortfolioValueHistory.snapshot_date)
+        select(PortfolioValueHistory)
+        .where(PortfolioValueHistory.owner_user_id == scope.current_user_id())
+        .order_by(PortfolioValueHistory.snapshot_date)
     ).all()
 
     days = _HISTORY_RANGES[range_param]

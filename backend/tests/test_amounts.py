@@ -40,6 +40,14 @@ DOT = [  # decimal_sep="."
 ]
 
 
+@pytest.fixture(autouse=True)
+def _signed_in(client, user_session):
+    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
+    client.headers.update(user_session)
+    yield
+    client.headers.pop("X-Monai-Session", None)
+
+
 @pytest.mark.parametrize("raw,want", COMMA)
 def test_parse_comma_decimal(raw, want):
     assert parse_amount(raw, ",") == Decimal(want)

@@ -73,9 +73,9 @@ def _seed(eng) -> dict:
         def q(sql, **p):
             return c.execute(text(sql), p).scalar()
 
-        P = ids["P"] = q("INSERT INTO platforms (name, kind) VALUES ('zzfe-p', 'exchange') RETURNING id")
-        Q = ids["Q"] = q("INSERT INTO platforms (name, kind) VALUES ('zzfe-q', 'exchange') RETURNING id")
-        acct = ids["acct"] = q("INSERT INTO accounts (name, type, currency) VALUES ('zzfe-usd', 'liquid', 'USD') RETURNING id")
+        P = ids["P"] = q("INSERT INTO platforms (name, kind, owner_user_id) VALUES ('zzfe-p', 'exchange', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")
+        Q = ids["Q"] = q("INSERT INTO platforms (name, kind, owner_user_id) VALUES ('zzfe-q', 'exchange', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")
+        acct = ids["acct"] = q("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('zzfe-usd', 'liquid', 'USD', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")
         for day, rate in RATES.items():
             c.execute(text(
                 "INSERT INTO fx_rate_cache (rate_date, base_currency, quote_currency, rate, source) "
@@ -115,8 +115,8 @@ def _seed(eng) -> dict:
         # U: nothing funded. T: a fee that rounds to nothing.
         ev(P, "ZZFEU", "buy", "4", "10", D1)
         ev(P, "ZZFET", "buy", "0.00000001", "10", D1, funded="-1")
-        c.execute(text("INSERT INTO closed_positions (ticker, platform_id, realized_pnl, close_date) "
-                       "VALUES ('ZZFEC', :p, 123, '2026-02-01')"), {"p": P})
+        c.execute(text("INSERT INTO closed_positions (ticker, platform_id, realized_pnl, close_date, owner_user_id) "
+                       "VALUES ('ZZFEC', :p, 123, '2026-02-01', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"), {"p": P})
 
     db = _session(eng)
     for plat, t in ((P, "ZZFEA"), (Q, "ZZFEA"), (P, "ZZFEN"), (P, "ZZFEL"), (P, "ZZFEZ"), (P, "ZZFEF"), (P, "ZZFEU"), (P, "ZZFET")):
@@ -128,8 +128,8 @@ def _seed(eng) -> dict:
         for t, qty, avg, at in (("CASH", 100, 1, "cash"), ("ZZFER", 1, 40, None)):
             c.execute(text("INSERT INTO holdings (ticker, quantity, avg_cost, currency, asset_type, platform_id) "
                            "VALUES (:t, :q, :a, 'USD', :at, :p)"), {"t": t, "q": qty, "a": avg, "at": at, "p": P})
-        c.execute(text("INSERT INTO portfolio_value_history (snapshot_date, ticker, quantity, market_value, cost_basis, currency, platform_id) "
-                       "VALUES (:d, 'ZZFEA', 10, 100, 100, 'IDR', :p)"), {"d": SNAP_DAY, "p": P})
+        c.execute(text("INSERT INTO portfolio_value_history (snapshot_date, ticker, quantity, market_value, cost_basis, currency, platform_id, owner_user_id) "
+                       "VALUES (:d, 'ZZFEA', 10, 100, 100, 'IDR', :p, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"), {"d": SNAP_DAY, "p": P})
     return ids
 
 

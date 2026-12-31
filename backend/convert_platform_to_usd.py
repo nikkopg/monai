@@ -23,7 +23,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, inspect, select
 
-from backend import fx
+from backend import fx, scope, users
 from backend.db import SessionLocal, engine
 from backend.models import AuditLog, ClosedPosition, Holding, Platform, PortfolioEvent, PortfolioValueHistory, Transaction
 from backend.portfolio import recompute_holding_from_events
@@ -205,24 +205,26 @@ def main(argv=None) -> int:
     if scale is None or scale < 12:
         print("portfolio_events.price has fewer than 12 decimals: run `alembic upgrade head` first.")
         return 1
-    db = SessionLocal()
-    try:
-        plat = db.get(Platform, args.platform_id)
-        if plat is None:
-            print(f"No platform with id {args.platform_id}.")
+    # Entry points with no request act as the admin until Phase 50 (D-11); the schema checks above read no owned row.
+    with scope.as_user(users.admin_user_id()):
+        db = SessionLocal()
+        try:
+            plat = db.get(Platform, args.platform_id)
+            if plat is None:
+                print(f"No platform with id {args.platform_id}.")
+                return 1
+            print(f"platform: id={plat.id} name={plat.name} currency={plat.currency}")
+            rep = run(db, args.platform_id, apply=args.apply)
+        except Exception as exc:
+            db.rollback()
+            print(f"Failed: {exc}")
+            if "nothing was changed" not in str(exc):
+                print("Nothing was changed.")
             return 1
-        print(f"platform: id={plat.id} name={plat.name} currency={plat.currency}")
-        rep = run(db, args.platform_id, apply=args.apply)
-    except Exception as exc:
-        db.rollback()
-        print(f"Failed: {exc}")
-        if "nothing was changed" not in str(exc):
-            print("Nothing was changed.")
-        return 1
-    finally:
-        db.close()
-    _print(rep)
-    return 0
+        finally:
+            db.close()
+        _print(rep)
+        return 0
 
 
 if __name__ == "__main__":

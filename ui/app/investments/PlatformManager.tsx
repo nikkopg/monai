@@ -29,6 +29,8 @@ const CCY_HINT =
 type Props = {
   platforms: Platform[];
   onChanged: () => void;
+  // false while the caller has no list yet, so nothing claims it is empty.
+  loaded?: boolean;
 };
 
 type DeleteFlowState =
@@ -36,7 +38,7 @@ type DeleteFlowState =
   | { stage: "confirm"; platform: Platform }
   | { stage: "reassign"; platform: Platform; affectedCount: number; targetId: string };
 
-export default function PlatformManager({ platforms, onChanged }: Props) {
+export default function PlatformManager({ platforms, onChanged, loaded = true }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState("");
   const [editKind, setEditKind] = useState("");
@@ -173,7 +175,7 @@ export default function PlatformManager({ platforms, onChanged }: Props) {
         <tbody>
           {platforms.map((p) => (
             <tr key={p.id} style={{ borderTop: "1px solid #e7e1d5" }}>
-              <td style={{ padding: "8px 4px" }}>
+              <td style={{ padding: "8px 4px", overflowWrap: "anywhere" }}>
                 {editingId === p.id ? (
                   <>
                     <input
@@ -260,20 +262,19 @@ export default function PlatformManager({ platforms, onChanged }: Props) {
         </tbody>
       </table>
 
-      {platforms.length === 0 && !adding && (
+      {loaded && platforms.length === 0 && !adding && (
         <div style={{ color: tokens.color.muted3, fontSize: "var(--fs-body, 13px)", marginTop: 8 }}>
-          No platforms yet. Add a platform (e.g. your brokerage or crypto app) to
-          start grouping holdings, or log a holding first and assign a platform
-          later.
+          No platforms yet. Add one, such as your broker or crypto app, then add what you hold there.
         </div>
       )}
 
       <div style={{ marginTop: 12 }}>
         {adding ? (
-          <form onSubmit={saveAdd} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <form onSubmit={saveAdd} style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
             <input
               style={{ ...input, width: 200 }}
               value={newName}
+              aria-label="Platform name"
               placeholder="Platform name"
               onChange={(e) => setNewName(e.target.value)}
               required
@@ -281,6 +282,7 @@ export default function PlatformManager({ platforms, onChanged }: Props) {
             <input
               style={{ ...input, width: 160 }}
               value={newKind}
+              aria-label="Platform type"
               placeholder="e.g. brokerage, crypto app"
               onChange={(e) => setNewKind(e.target.value)}
             />
@@ -319,7 +321,9 @@ export default function PlatformManager({ platforms, onChanged }: Props) {
       </div>
 
       {error && (
-        <div style={{ color: "#b5503f", fontSize: "var(--fs-xs, 12px)", marginTop: 8 }}>{error}</div>
+        <div role="alert" style={{ color: tokens.color.terracottaText, fontSize: "var(--fs-xs, 12px)", marginTop: 8, overflowWrap: "anywhere" }}>
+          {error}
+        </div>
       )}
 
       {deleteFlow.stage === "confirm" && (

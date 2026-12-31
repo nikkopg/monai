@@ -710,7 +710,7 @@ def _seed_txs(rows: list[tuple[date, str, str]]) -> None:
         for _day, _amt, cur in rows:
             if cur not in accounts:
                 accounts[cur] = s.execute(
-                    text("INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"),
+                    text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                     {"n": f"ZZ42 fx {cur.lower()} {secrets.token_hex(4)}", "c": cur},
                 ).scalar()
         for day, amt, cur in rows:

@@ -227,4 +227,64 @@ test.describe("platform CRUD parity (PLAT-02)", () => {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await expect(page.locator("#platforms").getByRole("heading", { name: "Platforms" })).toBeInViewport();
   });
+
+  test("Settings #accounts deep link scrolls the Accounts section into view", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockSlowCards(page);
+    await mockInvestments(page);
+    await page.goto("/settings#accounts");
+    await expect(page.getByText("ZZTest Category 40").first()).toBeAttached();
+    await expect(page.getByText("ZZTest Account 4").first()).toBeAttached();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect(page.locator("#accounts").getByRole("heading", { name: "Accounts", exact: true })).toBeInViewport();
+  });
+
+  test("Settings with no platform shows the new empty text", async ({ page }) => {
+    await mockInvestments(page);
+    await page.route("**/api/platforms", (route) => route.fulfill({ json: [] }));
+    await page.goto("/settings");
+    const section = page.locator("#platforms");
+    await expect(section.getByText("No platforms yet. Add one, such as your broker or crypto app, then add what you hold there.")).toBeVisible();
+    await expect(section.getByText("log a holding first", { exact: false })).toHaveCount(0);
+  });
+
+  // The Skills card sits above both hash targets and fills in last.
+  async function slowSkills(page: Page, ms: number) {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      name: `zz-skill-${i + 1}`, description: "Synthetic skill row.", valid: true, reason: null,
+      enabled: false, changed: false, declares_allowed_tools: false,
+    }));
+    await page.route("**/api/skills", async (route) => {
+      await new Promise((r) => setTimeout(r, ms));
+      await route.fulfill({ json: rows });
+    });
+  }
+
+  test("Settings #people deep link stays on People while the cards above fill in", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockSlowCards(page);
+    await mockInvestments(page);
+    await slowSkills(page, 1200);
+    await page.goto("/settings#people");
+    await expect(page.getByTestId("skill-row").nth(11)).toBeAttached();
+    await expect(page.getByText("ZZTest Account 4").first()).toBeAttached();
+    await expect(page.getByText("ZZTest Category 40").first()).toBeAttached();
+    await expect(page.locator("#people").getByRole("heading", { name: "People", exact: true })).toBeInViewport();
+  });
+
+  test("Settings deep link does not pull back a person who has scrolled away", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await mockSlowCards(page);
+    await mockInvestments(page);
+    await slowSkills(page, 2500);
+    await page.goto("/settings#platforms");
+    await expect(page.locator("#platforms").getByRole("heading", { name: "Platforms" })).toBeInViewport();
+    await page.mouse.move(640, 300);
+    await page.mouse.wheel(0, -20000);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await expect(page.getByTestId("skill-row").nth(11)).toBeAttached();
+    // A resize observer fires with the next rendered frame.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
 });

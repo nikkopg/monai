@@ -95,6 +95,29 @@ def test_get_accounts_requires_key(client, api_key, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# (d2) Phase 46: a ledger route identifies its caller after the key check
+# ---------------------------------------------------------------------------
+
+
+def test_accounts_key_plus_made_up_user_is_401(client, api_key, user_session):
+    """Key plus a made-up user id or bad session is refused; key-only stays the admin."""
+    key = {"MONAI_API_KEY": api_key}
+    assert client.get("/accounts", headers={**key, "X-Monai-User": "999"}).status_code == 401
+    assert client.get("/accounts", headers={**key, "X-Monai-Session": "x" * 43}).status_code == 401
+    assert client.get("/accounts", headers={**key, **user_session}).status_code == 200
+    assert client.get("/accounts", headers=key).status_code == 200
+
+
+def test_accounts_key_check_runs_before_the_session_lookup(client, api_key, user_session, monkeypatch):
+    import backend.auth as auth_mod
+
+    r = client.get("/accounts", headers={"X-Monai-User": "1"})
+    assert r.status_code == 401 and r.json()["detail"] == "Invalid or missing API key"
+    monkeypatch.setattr(auth_mod, "_CONFIGURED_KEY", "")
+    assert client.get("/accounts", headers={"MONAI_API_KEY": api_key, **user_session}).status_code == 503
+
+
+# ---------------------------------------------------------------------------
 # (e) POST /query-stream requires the key (REL-08, D-18)
 # ---------------------------------------------------------------------------
 
@@ -265,6 +288,9 @@ def test_health_is_open_and_carries_no_ledger_data(client, monkeypatch):
 # ---------------------------------------------------------------------------
 
 _OPEN = {("GET", "/health")}
+# Routes that cannot identify a caller: they are how a caller signs in, resets or joins.
+_OPEN_USER = {("GET", "/health"), ("POST", "/auth/login"), ("POST", "/auth/reset"), ("POST", "/auth/reset/check"),
+              ("POST", "/auth/invite"), ("POST", "/auth/invite/check")}
 # Starlette routes that are not APIRoutes: schema/docs pages carry no ledger data
 # (Phase 40.1 OQ-1), and /mcp is a mount with its own middleware guard.
 _NON_API = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/mcp"}
@@ -288,23 +314,68 @@ def _calls(dep):
         yield from _calls(d)
 
 
-def test_every_route_requires_a_key_or_is_allowlisted():
+def test_every_route_requires_a_key_and_a_user():
     import backend.auth as auth
     from backend.main import app
 
     # optional_approver never raises, so it is deliberately not in this set.
     auth_deps = {auth.require_api_key, auth.require_approver_key, auth.require_reject_scope}
-    seen, bad = 0, []
+    user_deps = {auth.current_user, auth.require_admin}
+    seen, bad, bad_user = 0, [], []
     for r, inherited in _api_routes(app.routes):
         seen += 1
         calls = set(_calls(r.dependant)) | {d.dependency for d in inherited}
         if not calls & auth_deps:
             bad += [(m, r.path) for m in r.methods if (m, r.path) not in _OPEN]
+        if not calls & user_deps:
+            bad_user += [(m, r.path) for m in r.methods if (m, r.path) not in _OPEN_USER]
     assert seen > 60, "walker lost the included routers"
     assert not bad, f"unauthenticated routes: {sorted(bad)}"
+    assert not bad_user, f"routes that never identify the caller (add Depends(current_user)): {sorted(bad_user)}"
     others = {
         getattr(r, "path", None)
         for r in app.routes
         if not isinstance(r, APIRoute) and getattr(r, "original_router", None) is None
     }
     assert others <= _NON_API, others - _NON_API
+
+
+# ---------------------------------------------------------------------------
+# (k) Phase 46: /mcp is pinned to the admin, so an identity header there is refused
+# ---------------------------------------------------------------------------
+
+_MCP_JSON = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+_MCP_PING = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+
+
+def test_mcp_refuses_session_header(client, api_key):
+    with client:
+        r = client.post(
+            "/mcp",
+            json=_MCP_PING,
+            headers={**_MCP_JSON, "MONAI_API_KEY": api_key, "X-Monai-Session": "x" * 43},
+            follow_redirects=True,
+        )
+        assert r.status_code == 401
+        assert "user session" in r.json()["detail"]
+
+
+def test_mcp_bearer_key_with_user_header_is_401(client, api_key):
+    with client:
+        r = client.post(
+            "/mcp",
+            json=_MCP_PING,
+            headers={**_MCP_JSON, "Authorization": f"Bearer {api_key}", "X-Monai-User": "1"},
+            follow_redirects=True,
+        )
+        assert r.status_code == 401
+
+
+def test_mcp_key_check_comes_first(client, api_key, monkeypatch):
+    import backend.auth as auth_mod
+
+    r = client.post("/mcp", json=_MCP_PING, headers={**_MCP_JSON, "X-Monai-Session": "x" * 43}, follow_redirects=True)
+    assert r.status_code == 401 and r.json()["detail"] == "Invalid or missing API key"
+    monkeypatch.setattr(auth_mod, "_CONFIGURED_KEY", "")
+    r = client.post("/mcp", json=_MCP_PING, headers={**_MCP_JSON, "X-Monai-User": "1"}, follow_redirects=True)
+    assert r.status_code == 503

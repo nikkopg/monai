@@ -44,6 +44,12 @@ services:
       MONAI_SKILLS_DIR: /app/skills
       # Longest image side sent to the vision model (default 1024; the Vega 8 iGPU crashes at 1536).
       MONAI_VISION_MAX_SIDE: ${MONAI_VISION_MAX_SIDE:-1024}
+      # Chats the server runs at once; the next question gets 503 busy.
+      MONAI_MAX_ACTIVE_RUNS: ${MONAI_MAX_ACTIVE_RUNS:-2}
+      # The admin's username, read once by migration 025 when it seeds the admin. Letters, digits, dot, underscore and hyphen, up to 64; anything else falls back to admin.
+      MONAI_ADMIN_USERNAME: ${MONAI_ADMIN_USERNAME:-admin}
+      # One-time upgrade flag for migration 026: set to 1 for the one start that assigns existing data to the admin; inert after that.
+      MONAI_OWNERSHIP_026_APPLY: ${MONAI_OWNERSHIP_026_APPLY:-}
     volumes:
       # The owner's SKILL.md packs, read-only (Phase 40). Gitignored; the folder is kept via skills/.gitkeep.
       - ./skills:/app/skills:ro
@@ -73,9 +79,6 @@ services:
       # actions and MCP-server changes may come from, e.g. the tailnet name behind
       # `tailscale serve`. Empty: loopback only.
       MONAI_TRUSTED_HOSTS: ${MONAI_TRUSTED_HOSTS:-}
-      # Read only by ui/middleware.ts for HTTP Basic sign-in (user monai). Must differ from
-      # both keys, or the UI answers 503. Never give it the client-inlined public prefix.
-      MONAI_UI_PASSWORD: ${MONAI_UI_PASSWORD:?MONAI_UI_PASSWORD must be set - add it to .env}
     depends_on:
       - backend
     restart: unless-stopped

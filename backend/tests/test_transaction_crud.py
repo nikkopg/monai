@@ -43,6 +43,26 @@ def db_session(db_available):
         db.close()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _holder_account(db_available):
+    """An account the admin owns, for the records these tests seed: a record belongs to a visible
+    account (49-03), so one with no account answers 404. Removed with its records after the module."""
+    from backend.db import engine
+
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES "
+            "('zz49 holder', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
+    yield
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE name = 'zz49 holder')"))
+        c.execute(text("DELETE FROM accounts WHERE name = 'zz49 holder'"))
+
+
+def _holder_id(db) -> int:
+    return db.execute(text("SELECT id FROM accounts WHERE name = 'zz49 holder'")).scalar_one()
+
+
 def _make_transaction(db, *, category="Food", merchant="Test Merchant", amount=-50000) -> int:
     from backend.models import Transaction
     tx = Transaction(
@@ -53,6 +73,7 @@ def _make_transaction(db, *, category="Food", merchant="Test Merchant", amount=-
         raw_category=category,
         merchant=merchant,
         is_transfer=False,
+        account_id=_holder_id(db),
     )
     db.add(tx)
     db.commit()

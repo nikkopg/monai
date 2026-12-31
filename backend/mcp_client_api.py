@@ -24,10 +24,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from backend import ext_calls, mcp_client, settings
-from backend.auth import require_api_key
+from backend import ext_calls, mcp_client, scope, settings
+from backend.auth import require_admin, require_api_key
 from backend.db import get_session, get_session_sync
-from backend.models import AuditLog, McpServer, Thread, ThreadMcpServer
+from backend.models import AuditLog, McpServer, ThreadMcpServer
 from backend.schemas import (
     ExtDecisionIn, McpEnableIn, McpPolicyIn, McpServerCreate, McpServerOut, McpServerUpdate, McpTestOut,
     ThreadServersIn,
@@ -128,13 +128,13 @@ def _get(db: Session, server_id: uuid.UUID) -> McpServer:
     return row
 
 
-@router.get("/mcp-servers", response_model=list[McpServerOut], dependencies=[Depends(require_api_key)])
+@router.get("/mcp-servers", response_model=list[McpServerOut], dependencies=[Depends(require_api_key), Depends(require_admin)])
 def list_servers(db: Session = Depends(get_session)):
     return [_out(r) for r in db.execute(select(McpServer).order_by(McpServer.slug)).scalars()]
 
 
 @router.post("/mcp-servers", status_code=201, response_model=McpServerOut,
-             dependencies=[Depends(require_api_key)])
+             dependencies=[Depends(require_api_key), Depends(require_admin)])
 def create_server(body: McpServerCreate, db: Session = Depends(get_session)):
     try:
         headers = _merge_secrets({}, body.headers)
@@ -158,7 +158,7 @@ def create_server(body: McpServerCreate, db: Session = Depends(get_session)):
 
 
 @router.put("/mcp-servers/{server_id}", response_model=McpServerOut,
-            dependencies=[Depends(require_api_key)])
+            dependencies=[Depends(require_api_key), Depends(require_admin)])
 def update_server(server_id: uuid.UUID, body: McpServerUpdate, db: Session = Depends(get_session)):
     row = _get(db, server_id)
     before = _audit_view(row)
@@ -192,7 +192,7 @@ def update_server(server_id: uuid.UUID, body: McpServerUpdate, db: Session = Dep
     return _out(row)
 
 
-@router.delete("/mcp-servers/{server_id}", dependencies=[Depends(require_api_key)])
+@router.delete("/mcp-servers/{server_id}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def delete_server(server_id: uuid.UUID, db: Session = Depends(get_session)):
     row = _get(db, server_id)
     slug = row.slug
@@ -245,7 +245,7 @@ def _store_changed_count(server_id: uuid.UUID, n: int) -> None:
 
 
 @router.post("/mcp-servers/{server_id}/test", response_model=McpTestOut,
-             dependencies=[Depends(require_api_key)])
+             dependencies=[Depends(require_api_key), Depends(require_admin)])
 async def test_server(server_id: uuid.UUID):
     spec, approved, policies, tools = await _live_tools(server_id)
     known = {a["name"]: a["sha256"] for a in approved}
@@ -288,7 +288,7 @@ def _set_enabled(server_id: uuid.UUID, tools=None, digest=None) -> dict:
 
 
 @router.put("/mcp-servers/{server_id}/enabled", response_model=McpServerOut,
-            dependencies=[Depends(require_api_key)])
+            dependencies=[Depends(require_api_key), Depends(require_admin)])
 async def set_enabled(server_id: uuid.UUID, body: McpEnableIn):
     if not body.enabled:
         return await asyncio.to_thread(_set_enabled, server_id)
@@ -301,7 +301,7 @@ async def set_enabled(server_id: uuid.UUID, body: McpEnableIn):
     return await asyncio.to_thread(_set_enabled, server_id, tools, digest)
 
 
-@router.put("/mcp-servers/{server_id}/tools/{tool}", dependencies=[Depends(require_api_key)])
+@router.put("/mcp-servers/{server_id}/tools/{tool}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def set_policy(server_id: uuid.UUID, tool: Annotated[str, Path(min_length=1, max_length=128)],
                body: McpPolicyIn, db: Session = Depends(get_session)):
     """Per tool only; there is no per-server Always (D-18)."""
@@ -320,10 +320,12 @@ def set_policy(server_id: uuid.UUID, tool: Annotated[str, Path(min_length=1, max
 
 # ── per-thread selection ────────────────────────────────────────────────────
 
-@router.put("/threads/{thread_id}/mcp-servers", dependencies=[Depends(require_api_key)])
+@router.put("/threads/{thread_id}/mcp-servers", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def set_thread_servers(thread_id: uuid.UUID, body: ThreadServersIn, db: Session = Depends(get_session)):
     """Replace the thread's external servers; applies from the next turn (PC-17: no audit row)."""
-    if db.get(Thread, thread_id) is None:
+    try:
+        scope.require_thread(db, thread_id)
+    except scope.NotFound:
         raise HTTPException(404, "Thread not found")
     ids = list(dict.fromkeys(body.server_ids))
     for sid in ids:
@@ -335,12 +337,17 @@ def set_thread_servers(thread_id: uuid.UUID, body: ThreadServersIn, db: Session 
     return {"server_ids": ids}
 
 
+def _own_thread(thread_id: uuid.UUID) -> None:
+    with get_session_sync() as db:
+        scope.require_thread(db, thread_id)
+
+
 def _sweep_orphans(thread_id: uuid.UUID, active_turn: str | None) -> None:
     with get_session_sync() as db:
         ext_calls.sweep_thread(db, thread_id, active_turn)
 
 
-@router.post("/threads/{thread_id}/ext-calls/{call_id}", dependencies=[Depends(require_api_key)])
+@router.post("/threads/{thread_id}/ext-calls/{call_id}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 async def decide_ext_call(thread_id: uuid.UUID, call_id: uuid.UUID, body: ExtDecisionIn):
     """Allow or deny a waiting external call. Async because the waiter's Event must be set
     on the loop thread (Pitfall 4). Not on the approver allowlist: the owner decides in
@@ -348,6 +355,10 @@ async def decide_ext_call(thread_id: uuid.UUID, call_id: uuid.UUID, body: ExtDec
     is no longer running answers 409."""
     from backend import query
 
+    try:  # another user's thread answers like one that exists nowhere
+        await asyncio.to_thread(_own_thread, thread_id)
+    except scope.NotFound:
+        raise HTTPException(404, "Thread not found")
     row = await asyncio.to_thread(ext_calls.read_call, call_id)
     if row is None or row["thread_id"] != thread_id:
         raise HTTPException(404, "Call not found.")

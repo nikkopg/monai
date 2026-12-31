@@ -46,6 +46,8 @@ EXT_CALL_TIMEOUT_SECONDS = max(1.0, float(os.getenv("EXT_CALL_TIMEOUT_SECONDS", 
 EXT_APPROVAL_TTL_SECONDS = max(1.0, float(os.getenv("EXT_APPROVAL_TTL_SECONDS", "600")))
 MONAI_EXT_HOME = os.getenv("MONAI_EXT_HOME", os.path.expanduser("~/.cache/monai-ext"))
 
+# D-15: calibration knob for the small server; one run per model call at a time is plenty.
+MAX_ACTIVE_RUNS = max(1, int(os.getenv("MONAI_MAX_ACTIVE_RUNS", "2")))
 # 0 disables replayed history; negatives clamp to 0.
 CHAT_HISTORY_TOKEN_BUDGET = max(0, int(os.getenv("CHAT_HISTORY_TOKEN_BUDGET", "6000")))
 # Floor 2048 so a typo cannot starve the model of context.

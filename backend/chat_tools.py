@@ -19,7 +19,7 @@ import unicodedata
 import uuid
 from decimal import Decimal
 
-from backend import tools
+from backend import scope, tools
 from backend.attachments import purge_expired, safe_filename
 from backend.db import get_session_sync
 from backend.mcp_writes import BatchRefused, UploadRow, _clean_text, propose_batch
@@ -158,7 +158,10 @@ def propose_statement_rows(attachment_id: str = "") -> dict:
             return dict(_NO_ATTACHMENT)
         if a.parse_status == "refused":
             return {"error": f"This file's rows can't be proposed: {a.parse_note}"}
-        acct = db.get(Account, a.account_id) if a.account_id is not None else None
+        try:
+            acct = scope.require_account(db, a.account_id) if a.account_id is not None else None
+        except scope.NotFound:  # deleted, or the caller can no longer see it
+            acct = None
         if acct is None:
             return {"error": "The account for this file no longer exists. Upload it again and pick an account."}
         rows = [

@@ -14,6 +14,7 @@ import Skeleton, { Bone } from "../components/Skeleton";
 import { formatDateRange } from "../chat/labels";
 import { fmtAmount, fmtAmountSigned, fmtRateCompare, impliedRate, rateHover, sumIdr } from "../lib/money";
 import { fmtRowDate } from "../lib/inbox";
+import { isSharedAccount } from "../lib/share";
 
 // ---------------------------------------------------------------------------
 // Records ledger (REC-01/02/03/05) — date-grouped transaction history with a
@@ -29,7 +30,27 @@ type Tx = ModalTx & {
   amount_idr?: number | null;
   fx_rate?: number | null;
   fx_rate_date?: string | null;
+  // Sharing fields from the backend (49-07): the browser shows these flags, it never infers them.
+  created_by?: string | null;
+  proposed_by?: string | null; // the proposer when someone else approved it (D-11)
+  trade_kind?: "buy" | "sell" | "coupon" | null;
+  trade_locked?: boolean;
+  counter_leg_hidden?: boolean;
 };
+
+type RecAccount = AccountOption & { is_owner?: boolean; member_usernames?: string[] };
+
+const GONE = "That record isn't there any more. It may have been deleted. The list has been refreshed.";
+const LOCK_TRANSFER = "This transfer touches an account you can't change";
+const LOCK_TRADE = "This is part of an investment trade; change it from the investment";
+const TRADE_LABEL = { buy: "Investment purchase", sell: "Investment sale", coupon: "Investment income" } as const;
+
+// Why a row can't be edited or deleted here, from the server's flags; null = free to change.
+function lockReason(tx: Tx): string | undefined {
+  if (tx.trade_locked) return LOCK_TRADE;
+  if (tx.counter_leg_hidden) return LOCK_TRANSFER;
+  return undefined;
+}
 
 // Categories are a 3-level hierarchy (GET /categories). Mirrors
 // TransactionModal.tsx's local flattenCategories helper verbatim — not
@@ -146,6 +167,7 @@ function LedgerRowShell({
   selectable,
   onEdit,
   onDelete,
+  locked,
 }: {
   name: string;
   tint: string;
@@ -162,6 +184,8 @@ function LedgerRowShell({
   selectable: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  /** Why Edit, Delete and selecting are off for this row (shown as a tooltip). */
+  locked?: string;
 }) {
   return (
     <div
@@ -177,7 +201,14 @@ function LedgerRowShell({
       {/* The label carries the 44px tap area (a checkbox cannot take ::before). */}
       {selectable && (
         <label className="tap44" style={{ width: 28, flexShrink: 0 }}>
-          <input type="checkbox" aria-label={`Select ${name}`} checked={checked} onChange={onToggle} />
+          <input
+            type="checkbox"
+            aria-label={`Select ${name}`}
+            checked={checked}
+            onChange={onToggle}
+            disabled={locked != null}
+            title={locked}
+          />
         </label>
       )}
       <span
@@ -251,8 +282,8 @@ function LedgerRowShell({
       <RowMenu
         label={`Record options: ${name}`}
         items={[
-          { label: "Edit", onSelect: onEdit },
-          { label: "Delete", onSelect: onDelete, destructive: true },
+          { label: "Edit", onSelect: onEdit, disabled: locked != null, title: locked },
+          { label: "Delete", onSelect: onDelete, destructive: true, disabled: locked != null, title: locked },
         ]}
       />
     </div>
@@ -282,7 +313,7 @@ const TX_TYPES = ["expense", "income", "transfer"];
 
 function RecordsInner() {
   const sp = useSearchParams();
-  const [accounts, setAccounts] = useState<AccountOption[]>([]);
+  const [accounts, setAccounts] = useState<RecAccount[]>([]);
   const [categoryTree, setCategoryTree] = useState<CategoryNode[]>([]);
   const categoryOptions = flattenCategories(categoryTree);
 
@@ -332,13 +363,16 @@ function RecordsInner() {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   // Select mode (261121-m17): checkboxes and the bulk bar show only while selecting.
   const [selectMode, setSelectMode] = useState(false);
-  const allSelected = txs.length > 0 && txs.every((t) => selectedIds.has(t.id));
+  // A locked row can't be selected, so it never counts toward Select all.
+  const selectableIds = txs.filter((t) => !lockReason(t)).map((t) => t.id);
+  const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
   // The category list shows only after Recategorize is pressed (fast 2026-11-21).
   const [recatOpen, setRecatOpen] = useState(false);
   function endSelectMode() {
     setSelectMode(false);
     setRecatOpen(false);
     setSelectedIds(new Set());
+    setSkipNote(null);
   }
   const [recatCategory, setRecatCategory] = useState("");
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -429,6 +463,15 @@ function RecordsInner() {
     return accounts.find((a) => a.id === id)?.name ?? "Unknown";
   }
 
+  // A shared account's rows say who added them (the viewer's own included).
+  function addedBy(tx: Tx): string {
+    const shared = isSharedAccount(accounts.find((x) => x.id === tx.account_id));
+    if (!shared || !tx.created_by) return "";
+    return tx.proposed_by && tx.proposed_by !== tx.created_by
+      ? ` · Proposed by ${tx.proposed_by} · approved by ${tx.created_by}`
+      : ` · Added by ${tx.created_by}`;
+  }
+
   function toggleSelection(ids: number[]) {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -447,6 +490,11 @@ function RecordsInner() {
       const r = await fetch(`/api/transactions/${id}`, { method: "DELETE" });
       if (r.ok) {
         setDeletingTarget(null);
+        await refresh();
+      } else if (r.status === 404) {
+        // Stale page: the row is gone (or never was the viewer's to see).
+        setDeletingTarget(null);
+        setDeleteError(GONE);
         await refresh();
       } else {
         let detail = `HTTP ${r.status}`;
@@ -508,6 +556,7 @@ function RecordsInner() {
 
   async function doBulkDelete() {
     setBulkError(null);
+    setSkipNote(null);
     try {
       const r = await fetch("/api/transactions/bulk-delete", {
         method: "POST",
@@ -515,8 +564,27 @@ function RecordsInner() {
         body: JSON.stringify({ ids: Array.from(selectedIds) }),
       });
       if (r.ok) {
-        endSelectMode();
+        const body = await r.json().catch(() => null);
         setBulkDeleteOpen(false);
+        if (body && body.skipped?.length) {
+          const skipped: { id: number; reason: string }[] = body.skipped;
+          const why = Array.from(new Set(skipped.map((s) => s.reason))).join("; ");
+          if (!body.deleted?.length) {
+            // Every row was refused: say why, keep the selection.
+            setBulkError(`Couldn't delete these records: ${why}. Nothing was changed.`);
+          } else {
+            // Partial (WR-07): stay in select mode with only the refused rows selected.
+            const n = skipped.length;
+            const total = body.deleted.length + n;
+            setSelectedIds(new Set(skipped.map((s) => s.id)));
+            setSkipNote(
+              `Deleted ${body.deleted.length} of ${total} records. ${n} couldn't be deleted: ${why}. ` +
+                (n === 1 ? "It is still selected." : "They are still selected.")
+            );
+          }
+        } else {
+          endSelectMode();
+        }
         await refresh();
       } else {
         let detail = `HTTP ${r.status}`;
@@ -540,6 +608,8 @@ function RecordsInner() {
   function ledgerRowFor(row: LedgerRow) {
     if (row.kind === "single") {
       const tx = row.tx;
+      // Someone else's trade cash leg: a fixed label, never the ticker, platform or quantity (D-21).
+      const trade = tx.trade_locked ? (tx.trade_kind ? TRADE_LABEL[tx.trade_kind] : "Investment") : null;
       const isIncome = tx.amount >= 0 && !tx.is_transfer;
       const tint = tx.is_transfer
         ? tokens.color.tintNeutral
@@ -549,11 +619,16 @@ function RecordsInner() {
       return (
         <LedgerRowShell
           key={tx.id}
-          name={`${tx.merchant || tx.category || "Transaction"} on ${fmtRowDate(tx.date)}`}
+          name={`${trade ?? (tx.merchant || tx.category || "Transaction")} on ${fmtRowDate(tx.date)}`}
           tint={tint}
-          glyph={(tx.category || tx.merchant || "?").slice(0, 1).toUpperCase()}
-          primary={tx.merchant || tx.category || "Transaction"}
-          meta={`${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}`}
+          glyph={(trade ?? (tx.category || tx.merchant || "?")).slice(0, 1).toUpperCase()}
+          primary={trade ?? (tx.merchant || tx.category || "Transaction")}
+          meta={
+            trade
+              ? `Investment · ${fmtRowDate(tx.date)}${addedBy(tx)}`
+              : `${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}${addedBy(tx)}`
+          }
+          locked={lockReason(tx)}
           amountText={fmtAmountSigned(tx.amount, tx.currency)}
           {...usdSecondary(tx.currency, tx.amount_idr, tx.fx_rate, tx.fx_rate_date)}
           amountColor={tx.amount < 0 ? tokens.color.terracotta : tokens.color.green}
@@ -619,6 +694,31 @@ function RecordsInner() {
             setModalOpen(true);
           }}
           onDelete={() => setDeletingTarget({ kind: "pair", id: legA.id })}
+        />
+      );
+    }
+
+    // The other leg sits in an account the viewer can't see: fixed wording, no counter account (D-19).
+    if (legA.counter_leg_hidden) {
+      const out = legA.amount < 0;
+      const label = out ? "Transfer to another account" : "Transfer from another account";
+      return (
+        <LedgerRowShell
+          key={legA.id}
+          name={`${label} on ${fmtRowDate(legA.date)}`}
+          tint={tokens.color.tintNeutral}
+          glyph="⇄"
+          primary={label}
+          meta={`Transfer · ${fmtRowDate(legA.date)}${addedBy(legA)}`}
+          amountText={fmtAmountSigned(legA.amount, legA.currency)}
+          {...usdSecondary(legA.currency, legA.amount_idr, legA.fx_rate, legA.fx_rate_date)}
+          amountColor={out ? tokens.color.terracotta : tokens.color.green}
+          checked={false}
+          selectable={selectMode}
+          onToggle={() => {}}
+          onEdit={() => {}}
+          onDelete={() => {}}
+          locked={LOCK_TRANSFER}
         />
       );
     }
@@ -898,7 +998,7 @@ function RecordsInner() {
                 type="button"
                 className="tap44"
                 style={btnGhost}
-                onClick={() => setSelectedIds(allSelected ? new Set() : new Set(txs.map((t) => t.id)))}
+                onClick={() => setSelectedIds(allSelected ? new Set() : new Set(selectableIds))}
               >
                 {allSelected ? "Unselect all" : "Select all"}
               </button>
@@ -1117,6 +1217,12 @@ function RecordsInner() {
             setEditingTx(null);
           }}
           onSaved={refresh}
+          onStale={() => {
+            setModalOpen(false);
+            setEditingTx(null);
+            setDeleteError(GONE);
+            refresh();
+          }}
         />
       )}
 
@@ -1133,7 +1239,7 @@ function RecordsInner() {
         />
       )}
       {deleteError && (
-        <div style={{ color: tokens.color.terracotta, fontSize: "var(--fs-xs, 12px)", marginTop: 8 }}>
+        <div role="alert" style={{ color: tokens.color.terracotta, fontSize: "var(--fs-xs, 12px)", marginTop: 8 }}>
           {deleteError}
         </div>
       )}

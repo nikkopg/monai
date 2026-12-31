@@ -72,8 +72,8 @@ def seeded_compare():
     ids: dict[str, int] = {}
     with engine.begin() as c:
         ids["account"] = c.execute(text(
-            "INSERT INTO accounts (name, type, currency) "
-            "VALUES (:n, 'liquid', 'IDR') RETURNING id"),
+            "INSERT INTO accounts (name, type, currency, owner_user_id) "
+            "VALUES (:n, 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
             {"n": f"zzcmp {tag} wallet"}).scalar()
         for key in ("alpha", "beta", "gamma", "sys"):
             ids[key] = c.execute(text(

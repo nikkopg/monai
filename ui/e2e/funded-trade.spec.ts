@@ -290,7 +290,7 @@ test.describe("funded buy/sell (XFER-03)", () => {
     await page.getByLabel("Price per unit", { exact: true }).fill("30000");
 
     // No account chosen: the submit button is disabled for Buy and for Sell.
-    const submit = page.locator('form button[type="submit"]');
+    const submit = page.locator('main form button[type="submit"]');
     await expect(submit).toBeDisabled();
     await eventTypeSelect(page).selectOption({ label: "Sell" });
     await expect(submit).toBeDisabled();
@@ -707,5 +707,58 @@ test.describe("trade fee (quick 261108-gdf)", () => {
     await page.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect.poll(() => puts.length).toBe(1);
     expect(puts[0]).toMatchObject({ quantity: 2, fee: 0.002, fee_kind: "coin", cash_amount: 60000 });
+  });
+});
+
+// Phase 49 (SHARE-09): a shared account in the funding or coupon select says so and what others will see.
+test.describe("funding from a shared account (Phase 49)", () => {
+  const SHARED = [
+    { id: 1, name: "BCA", type: "liquid", currency: "IDR" },
+    { id: 8, name: "Household Bills", type: "liquid", currency: "IDR", is_owner: false, member_usernames: [] },
+    { id: 9, name: "Joint Savings", type: "liquid", currency: "IDR", is_owner: true, member_usernames: ["sam"] },
+  ];
+  const hint = (what: string) => `Other people on this account will see ${what}, with no details.`;
+
+  async function open(page: Page, accounts: unknown[] = SHARED) {
+    await mockPlatformDetail(page);
+    await mockPlatformsList(page);
+    await page.route("**/api/accounts", (r) => r.fulfill({ status: 200, json: accounts }));
+    await mockPortfolioEvents(page);
+    await openFundedModal(page);
+  }
+
+  test("a shared account is marked and shows the purchase, sale and coupon hints", async ({ page }) => {
+    await open(page);
+    await expect(fundingSelect(page).locator("option")).toHaveText([
+      "Choose an account", "BCA", "Household Bills (shared)", "Joint Savings (shared)",
+    ]);
+
+    await fundingSelect(page).selectOption({ label: "BCA" });
+    await expect(page.getByText("Other people on this account")).toHaveCount(0);
+
+    await fundingSelect(page).selectOption({ label: "Household Bills (shared)" });
+    await expect(page.getByText(hint("an investment purchase"), { exact: true })).toBeVisible();
+
+    await eventTypeSelect(page).selectOption({ label: "Sell" });
+    await expect(page.getByText(hint("an investment sale"), { exact: true })).toBeVisible();
+
+    await eventTypeSelect(page).selectOption({ label: "Dividend" });
+    await expect(page.getByText("Other people on this account")).toHaveCount(0);
+
+    await eventTypeSelect(page).selectOption({ label: "Buy" });
+    await page.locator('label:text-is("Asset type") + select').selectOption({ label: "Bond (SBN)" });
+    await fundingSelect(page).selectOption({ label: "Joint Savings (shared)" });
+    await expect(page.getByLabel("Coupons go to")).toHaveValue("9");
+    await expect(page.getByText(hint("an investment income entry"), { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Coupons go to").locator("option")).toHaveText([
+      "Choose an account", "BCA", "Household Bills (shared)", "Joint Savings (shared)",
+    ]);
+  });
+
+  test("with no shared account the form is unchanged", async ({ page }) => {
+    await open(page, [SHARED[0]]);
+    await expect(fundingSelect(page).locator("option")).toHaveText(["Choose an account", "BCA"]);
+    await fundingSelect(page).selectOption({ label: "BCA" });
+    await expect(page.getByText("Other people on this account")).toHaveCount(0);
   });
 });

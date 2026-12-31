@@ -8,7 +8,7 @@ Feb 2001 base row, one April 2001 outside row and one row dated today for
 monthly_trend). Nothing is copied from the live DB. The seed includes the
 rows that make the unfiltered Records view disagree with the tools: an
 Investment-tagged transfer leg, an investment-account expense and a
-transfer pair; plus the rows that must stay in: a NULL-account expense and a
+transfer pair; plus the rows that must stay in: an expense dated at the window start and a
 23:59 row on the last day of the window.
 """
 
@@ -47,7 +47,7 @@ def _seed():
         _purge(c)
         for key, name, kind in (("liquid", "zz-src-liquid", "liquid"), ("invest", "zz-src-invest", "investment")):
             _IDS[key] = c.execute(text(
-                "INSERT INTO accounts (name, type, currency) VALUES (:n, :t, 'IDR') RETURNING id"),
+                "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, :t, 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                 {"n": name, "t": kind}).scalar()
         _IDS["food"] = c.execute(text(
             "INSERT INTO categories (name, parent_id, kind, is_system) "
@@ -63,7 +63,7 @@ def _seed():
         rows = [
             ("2001-03-05 10:00:00", -1000, "zz-src-dining", "zz-src-Dining", "dining", liq, False, None),
             ("2001-03-31 23:59:00", -400, "zz-src-lastday", "zz-src-Food", "food", liq, False, None),
-            ("2001-03-01 00:00:00", -250, "zz-src-nullacct", "zz-src-Food", "food", None, False, None),
+            ("2001-03-01 00:00:00", -250, "zz-src-nullacct", "zz-src-Food", "food", liq, False, None),  # was NULL-account; unowned rows are visible to nobody (48-03)
             ("2001-03-15 09:00:00", 5000, "zz-src-salary", "zz-src-Salary", "salary", liq, False, None),
             ("2001-03-10 08:00:00", -700, "zz-src-xfer-out", "Transfer", None, liq, True, _PAIR),
             ("2001-03-10 08:00:00", 700, "zz-src-xfer-in", "Transfer", None, liq, True, _PAIR),
@@ -135,7 +135,7 @@ def test_spending_total_parity_and_filter_is_not_vacuous(client):
     args = _custom()
     res = tools.spending_total(**args)
     (chip,) = _chip("spending_total", args, res)
-    assert res["total"] == 1650  # seeded liquid + NULL-account expenses only
+    assert res["total"] == 1650  # seeded liquid expenses only
     assert _spend(_rows(client, _chip_params(chip))) == res["total"]
     # Same params without cashflow also pull the Investment-tagged leg and the
     # investment-account row, so the filter is what makes parity hold.

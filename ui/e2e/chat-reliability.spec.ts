@@ -139,10 +139,11 @@ const errEvt = (code: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-async function askWithBody(page: Page, body: string, status = 200) {
+async function askWithBody(page: Page, body: string, status = 200, headers: Record<string, string> = {}) {
   await page.route(/\/api\/query-stream$/, (route) =>
     route.fulfill({
       status,
+      headers,
       contentType: status === 200 ? "text/event-stream" : "application/json",
       body: status === 200 ? body : JSON.stringify({ detail: "RAW-DETAIL-MUST-NOT-RENDER" }),
     })
@@ -190,6 +191,21 @@ test.describe("chat stream reliability (REL-01/02/03/05/06/09)", () => {
 
   test("401 renders the unauthorized block", async ({ page }) => {
     await askWithBody(page, "", 401);
+    await expect(alertBox(page)).toContainText("Chat isn't authorized");
+  });
+
+  test("a 503 with Retry-After renders the busy block, not the unauthorized one", async ({ page }) => {
+    await askWithBody(page, "", 503, { "retry-after": "60" });
+    const alert = alertBox(page);
+    await expect(alert).toContainText("monai is busy with other chats");
+    await expect(alert).toContainText(
+      "Other chats are using the model right now. Try again in a minute. Nothing was changed."
+    );
+    await expect(page.getByText("RAW-DETAIL-MUST-NOT-RENDER")).toHaveCount(0);
+  });
+
+  test("a 503 without Retry-After still renders the unauthorized block", async ({ page }) => {
+    await askWithBody(page, "", 503);
     await expect(alertBox(page)).toContainText("Chat isn't authorized");
   });
 

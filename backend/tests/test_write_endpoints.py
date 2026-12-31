@@ -452,7 +452,7 @@ def test_funded_buy_rejects_zero_cash_amount(client, api_key, db_session):
 
 def test_funded_buy_rejects_nonexistent_platform(client, api_key, db_session):
     """POST /portfolio-events/funded-buy with a nonexistent platform_id ->
-    422, not 500 (T-14-07)."""
+    404 (a missing platform answers like another user's, 49-04), not 500 (T-14-07)."""
     name = "zz14test-BadPlatformSrc"
     ticker = "ZZ14BADPLAT"
     acc_id = _make_account(db_session, name)
@@ -466,7 +466,7 @@ def test_funded_buy_rejects_nonexistent_platform(client, api_key, db_session):
             },
             headers={"MONAI_API_KEY": api_key},
         )
-        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert resp.status_code == 404, f"Expected 404, got {resp.status_code}: {resp.text}"
     finally:
         db_session.rollback()
         _cleanup_account(db_session, name)

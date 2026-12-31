@@ -64,6 +64,10 @@ export type InboxProposal = {
   /** Chat provenance (261121-m17): the thread and request behind a chat proposal. */
   thread_id?: string | null;
   request?: string | null;
+  /** Household attribution (Phase 50): who proposed it, who decided it, and whether others can see it. */
+  created_by?: string | null;
+  decided_by?: string | null;
+  shared?: boolean;
 };
 
 export type CardPhase =
@@ -82,11 +86,11 @@ export type CardPhase =
  */
 export type InboxAccount = { id: number; name: string; currency: string; current_balance: number | null };
 
-export type HeldCard = { proposal: InboxProposal; phase: CardPhase; settledAt?: number };
+export type HeldCard = { proposal: InboxProposal; phase: CardPhase; settledAt?: number; decidedBy?: string };
 
 export type ActionOutcome =
   | { kind: "ok" }
-  | { kind: "phase"; phase: CardPhase; message?: string }
+  | { kind: "phase"; phase: CardPhase; message?: string; decidedBy?: string }
   | { kind: "error"; message: string };
 
 // ---------------------------------------------------------------------------
@@ -443,8 +447,16 @@ const ELSEWHERE: Record<string, CardPhase> = {
   expired: "expired",
 };
 
-/** Map an Approve/Reject/Skip HTTP failure (or success) to what the card should do. */
-export function mapActionResponse(status: number, detail: string): ActionOutcome {
+/**
+ * Map an Approve/Reject/Skip HTTP failure (or success) to what the card should do.
+ * `body` is the parsed JSON error body: a 409 from a decided proposal carries
+ * `{status, decided_by}` (D-08); without it the detail text decides.
+ */
+export function mapActionResponse(
+  status: number,
+  detail: string,
+  body?: { status?: unknown; decided_by?: unknown } | null
+): ActionOutcome {
   if (status >= 200 && status < 300) return { kind: "ok" };
   if (status === 401 || status === 403 || status === 503) {
     return { kind: "error", message: APPROVER_KEY_ACTION_MSG };
@@ -453,6 +465,13 @@ export function mapActionResponse(status: number, detail: string): ActionOutcome
     return { kind: "phase", phase: "vanished", message: "This proposal no longer exists." };
   }
   if (status === 409) {
+    const won = typeof body?.status === "string" ? ELSEWHERE[body.status] : undefined;
+    if (won) {
+      const by = typeof body?.decided_by === "string" && body.decided_by !== "" ? body.decided_by : undefined;
+      return by && (body?.status === "confirmed" || body?.status === "rejected")
+        ? { kind: "phase", phase: won, decidedBy: by }
+        : { kind: "phase", phase: won };
+    }
     const m = /^Proposal already (confirmed|rejected|superseded|expired)/.exec(detail);
     if (m) return { kind: "phase", phase: ELSEWHERE[m[1]] };
     return { kind: "error", message: `Couldn't apply: ${LEDGER_CHANGED_MSG}` };

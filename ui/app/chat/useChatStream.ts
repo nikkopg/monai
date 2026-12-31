@@ -51,7 +51,7 @@ export async function readSse(
 
 export type StreamOutcome =
   | { kind: "done" | "ended" | "none" | "error" | "stale" | "stopped" }
-  | { kind: "status"; status: number };
+  | { kind: "status"; status: number; busy: boolean };
 
 /**
  * Owns the in-flight stream of the open chat view: abort handle, run id, the
@@ -106,7 +106,7 @@ export function useChatStream() {
       const resp = await fetch(url, { ...init, signal: ac.signal });
       if (allowNone && resp.status === 204) return stale() ? { kind: "stale" } : { kind: "none" };
       // Never read or show `detail` (D-02): the caller maps the status alone.
-      if (!resp.ok || !resp.body) return stale() ? { kind: "stale" } : { kind: "status", status: resp.status };
+      if (!resp.ok || !resp.body) return stale() ? { kind: "stale" } : { kind: "status", status: resp.status, busy: resp.headers.has("retry-after") };
       const r = await readSse(resp, wrapped, () => (stoppedRef.current && !holdRef.current) || stale());
       return settle(r);
     } catch {

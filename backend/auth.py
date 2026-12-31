@@ -21,13 +21,23 @@ Usage:
   for any new route outside that allowlist. POST /query-stream and its cancel
   route require the key, as does every later chat, thread and upload route
   (standing rule REL-08). The Next proxy injects the key server-side.
+
+Phase 46: identity comes only from the X-Monai-Session token, looked up by its
+SHA-256 in `sessions`. current_user resolves every request to one user. A call with
+the key (or the approver key) and no session header is the admin service principal
+(owner ruling O1: the user is the primary identity, the key maps to the admin). A
+present-but-bad session is 401, never the admin fallback, and any X-Monai-User header
+is 401. The documented trust limit: any holder of MONAI_API_KEY acts as the admin.
 """
 
 import hmac
 import os
 
-from fastapi import HTTPException, Security
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import APIKeyHeader
+
+from backend import scope, users
 
 # Header name the client must include on write requests.
 _API_KEY_HEADER = APIKeyHeader(name="MONAI_API_KEY", auto_error=False)
@@ -131,3 +141,44 @@ def require_reject_scope(
         return "approver"
     require_api_key(api_key)
     return "chat"
+
+
+async def current_user(
+    request: Request,
+    api_key: str | None = Security(_API_KEY_HEADER),
+    approver_key: str | None = Security(_APPROVER_HEADER),
+) -> users.Principal:
+    """Resolve the caller to a user and set scope.CURRENT_USER_ID for this request.
+
+    Must stay `async def`: a sync dependency runs in a worker thread and its
+    ContextVar.set would be lost before the route runs. It does not call
+    require_api_key, because three approver-only routes carry no API-key dependency.
+    """
+    if "x-monai-user" in request.headers:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    if not (key_ok(api_key) or approver_key_ok(approver_key)):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+    token = request.headers.get("X-Monai-Session")  # absent -> None; empty stays ""
+    p = await run_in_threadpool(users.principal_for, token)
+    if p is None:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    scope.CURRENT_USER_ID.set(p.user_id)
+    return p
+
+
+async def require_admin(p: users.Principal = Depends(current_user)) -> users.Principal:
+    if not p.is_admin:
+        raise HTTPException(status_code=403, detail="Admin only")
+    return p
+
+
+async def require_session(p: users.Principal = Depends(current_user)) -> users.Principal:
+    """401 unless the caller has a signed-in session (D-06).
+
+    The proxy attaches the approver key to every signed-in Inbox call, so the key
+    alone is not a person: key-only callers resolve to the admin service principal,
+    which has no session_id. Deciding a proposal needs a person.
+    """
+    if p.session_id is None:
+        raise HTTPException(status_code=401, detail="Sign in to approve or reject proposals")
+    return p

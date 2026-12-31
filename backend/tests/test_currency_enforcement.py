@@ -43,9 +43,9 @@ def db():
 
 def _account(db, name: str, currency: str | None = "IDR") -> int:
     if currency is None:
-        sql = "INSERT INTO accounts (name, type) VALUES (:n, 'liquid') RETURNING id"
+        sql = "INSERT INTO accounts (name, type, owner_user_id) VALUES (:n, 'liquid', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"
     else:
-        sql = "INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"
+        sql = "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"
     return db.execute(text(sql), {"n": name, "c": currency}).scalar()
 
 
@@ -77,7 +77,7 @@ def test_db_constraints_reject_mismatch_and_out_of_set(db):
     _rejected(  # explicit NULL currency
         db,
         lambda: db.execute(
-            text("INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', NULL)"),
+            text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', NULL, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"),
             {"n": f"ZZ42 db null {tag}"},
         ),
     )

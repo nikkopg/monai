@@ -38,9 +38,11 @@ type Mock = {
 };
 
 /** Keeps every request off the live backend, then mocks the skills routes. */
-async function boot(page: Page, init: Partial<Mock> = {}): Promise<Mock> {
+async function boot(page: Page, init: Partial<Mock> = {}, isAdmin = true): Promise<Mock> {
   const m: Mock = { list: ROWS, listStatus: 200, detail: detail("zzhash-a"), puts: [], queue: [], ...init };
   await page.route("**/api/**", (r) => r.fulfill({ status: 503, json: { detail: "mocked" } }));
+  await page.route("**/api/auth/me", (r) =>
+    r.fulfill({ json: { username: "sam", display_name: null, is_admin: isAdmin } }));
   await page.route("**/api/skills", (r) =>
     m.listStatus === 200
       ? r.fulfill({ json: m.list })
@@ -202,4 +204,16 @@ test.describe("/settings Skills card", () => {
     await expect(panel(page)).toHaveCount(0);
     await expect(view).toBeFocused();
   });
+});
+
+// D-26: the skills list is the admin's alone.
+test("a non-admin gets no Skills card and the page never asks for skills", async ({ page }) => {
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/skills")) asked.push(r.url());
+  });
+  await boot(page, {}, false);
+  await expect(page.getByRole("heading", { level: 2, name: "Preferences" })).toBeVisible();
+  await expect(page.getByTestId("skills-card")).toHaveCount(0);
+  expect(asked).toEqual([]);
 });

@@ -65,7 +65,7 @@ def _make_category(db, name, parent_id=None, kind="expense", color=None, icon=No
     return cat
 
 
-def _make_transaction(db, category_id, is_transfer=False):
+def _make_transaction(db, category_id, is_transfer=False, account_id=None):
     from backend.models import Transaction
     tx = Transaction(
         date=datetime.datetime(2024, 1, 15, 12, 0, 0),
@@ -76,6 +76,7 @@ def _make_transaction(db, category_id, is_transfer=False):
         merchant="CatHier Test",
         is_transfer=is_transfer,
         category_id=category_id,
+        account_id=account_id,
     )
     db.add(tx)
     db.commit()
@@ -483,7 +484,12 @@ def test_system_row_color_icon_edit_succeeds(client, api_key, db_session):
 def test_get_categories_tree_shape_and_effective_color(client, db_session, authed):
     root = _make_category(db_session, _unique_cat("TreeRoot"), kind="expense", color="#abcdef")
     child = _make_category(db_session, _unique_cat("TreeChild"), parent_id=root.id, color=None)
-    tx_ids = [_make_transaction(db_session, child.id)]
+    # tx_count counts only the caller's visible transactions, so the seed needs an admin-owned account
+    from backend.models import Account
+    acct = Account(name=_unique_cat("TreeAcct"), type="liquid", currency="IDR")
+    db_session.add(acct)
+    db_session.commit()
+    tx_ids = [_make_transaction(db_session, child.id, account_id=acct.id)]
     try:
         resp = client.get("/categories")
         assert resp.status_code == 200, resp.text
@@ -500,6 +506,8 @@ def test_get_categories_tree_shape_and_effective_color(client, db_session, authe
         assert child_node["tx_count"] == 1
     finally:
         _cleanup(db_session, category_ids=[root.id, child.id], tx_ids=tx_ids)
+        db_session.delete(acct)
+        db_session.commit()
 
 
 def test_get_categories_kind_filter(client, db_session, authed):

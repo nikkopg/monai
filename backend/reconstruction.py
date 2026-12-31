@@ -46,7 +46,7 @@ from decimal import Decimal
 
 from sqlalchemy import text
 
-from backend import fx
+from backend import fx, scope
 from backend.db import engine
 
 _SOURCE = "corrections_260620"
@@ -69,30 +69,37 @@ _MONTH_SQL = (
 # convention belongs to a cashflow metric, not a balance, and must not be
 # copied here.
 _LIVE_BY_ACCOUNT_SQL = (
-    "SELECT a.name, COALESCE(SUM(t.amount), 0) FROM transactions t "
+    "SELECT a.id, COALESCE(SUM(t.amount), 0) FROM transactions t "
     "JOIN accounts a ON a.id = t.account_id "
-    "WHERE a.type = 'liquid' AND t.date < :end_excl GROUP BY a.name"
+    "WHERE a.type = 'liquid' AND t.date < :end_excl AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " GROUP BY a.id"
 )
 
+# Corrections follow their account's owner: the join is on (owner_user_id, name), which per-owner
+# name uniqueness makes at most one account. A label with no live liquid account counts only for
+# its own owner (D-15, D-12a); the account id is NULL there.
 _RECOVERED_BY_LABEL_SQL = (
-    "SELECT orig_account, COALESCE(SUM(amount), 0) FROM net_worth_corrections "
-    "WHERE source = :source AND date < :end_excl GROUP BY orig_account"
+    "SELECT a.id, c.orig_account, COALESCE(SUM(c.amount), 0) FROM net_worth_corrections c "
+    "LEFT JOIN accounts a ON a.owner_user_id = c.owner_user_id AND a.name = c.orig_account "
+    "AND a.type = 'liquid' "
+    "WHERE c.source = :source AND c.date < :end_excl "
+    "AND (a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " OR (a.id IS NULL AND c.owner_user_id = :uid)) "
+    "GROUP BY a.id, c.orig_account"
 )
 
 _ADJUSTMENT_DATES_SQL = (
-    "SELECT a.name, t.date::date FROM transactions t "
+    "SELECT a.id, t.date::date FROM transactions t "
     "JOIN accounts a ON a.id = t.account_id "
-    "WHERE a.type = 'liquid' AND t.category = 'Adjustment' "
-    "ORDER BY a.name, t.date"
+    "WHERE a.type = 'liquid' AND t.category = 'Adjustment' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
+    "ORDER BY a.id, t.date"
 )
 
-_LIQUID_ACCOUNT_NAMES_SQL = "SELECT name FROM accounts WHERE type = 'liquid' ORDER BY name"
-
-_LIQUID_CURRENCY_SQL = "SELECT name, currency FROM accounts WHERE type = 'liquid'"
+_LIQUID_ACCOUNTS_SQL = (
+    "SELECT id, name, currency FROM accounts WHERE type = 'liquid' AND id IN " + scope.VISIBLE_ACCOUNT_IDS + " ORDER BY id"
+)
 
 _EARLIEST_LIQUID_TX_SQL = (
     "SELECT MIN(t.date)::date FROM transactions t "
-    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid'"
+    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 # D-06 residual inputs, per live liquid account, both bounded at THAT
@@ -101,28 +108,30 @@ _EARLIEST_LIQUID_TX_SQL = (
 # adjustments are unrelated to the archival residual and must not move this
 # figure.
 _ACCOUNT_CORRECTIONS_SQL = (
-    "SELECT COALESCE(SUM(amount), 0) FROM net_worth_corrections "
-    "WHERE source = :source AND orig_account = :name AND date < :end_excl"
+    "SELECT COALESCE(SUM(c.amount), 0) FROM net_worth_corrections c "
+    "JOIN accounts a ON a.owner_user_id = c.owner_user_id AND a.name = c.orig_account "
+    "WHERE c.source = :source AND a.id = :account_id AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
+    "AND c.date < :end_excl"
 )
 
 _ACCOUNT_ADJUSTMENT_TOTAL_SQL = (
     "SELECT COALESCE(SUM(t.amount), 0) FROM transactions t "
     "JOIN accounts a ON a.id = t.account_id "
-    "WHERE a.type = 'liquid' AND a.name = :name AND t.category = 'Adjustment' "
-    "AND t.date < :end_excl"
+    "WHERE a.type = 'liquid' AND a.id = :account_id AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
+    "AND t.category = 'Adjustment' AND t.date < :end_excl"
 )
 
 
-def _anchor_dates(conn) -> dict[str, date | None]:
-    """Every live liquid account name -> its FIRST Adjustment date, or None
+def _anchor_dates(conn) -> dict[int, date | None]:
+    """Every visible live liquid account id -> its FIRST Adjustment date, or None
     when never adjusted. The first anchor is the right one: once a real
     statement balance has been recorded for an account, the live ledger from
     that point forward is authoritative (D-03)."""
-    names = [r[0] for r in conn.execute(text(_LIQUID_ACCOUNT_NAMES_SQL)).fetchall()]
-    anchors: dict[str, date | None] = {name: None for name in names}
-    for name, adj_date in conn.execute(text(_ADJUSTMENT_DATES_SQL)).fetchall():
-        if anchors.get(name) is None:
-            anchors[name] = adj_date
+    ids = [r[0] for r in conn.execute(text(_LIQUID_ACCOUNTS_SQL), scope.uid_params()).fetchall()]
+    anchors: dict[int, date | None] = {i: None for i in ids}
+    for account_id, adj_date in conn.execute(text(_ADJUSTMENT_DATES_SQL), scope.uid_params()).fetchall():
+        if anchors.get(account_id) is None:
+            anchors[account_id] = adj_date
     return anchors
 
 
@@ -144,9 +153,11 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
     D-03: a label's recovered legs contribute only strictly before that
     label's anchor date; on and after it, the correction contributes exactly
     Decimal("0.00") because the anchoring adjustment already absorbed every
-    missing leg. `by_account` keys are account NAMES (D-15); every live
-    liquid account name and every distinct correction label appear, even
-    when their contribution is zero. Deliberately NOT honesty-gated — this
+    missing leg. `by_account` keys are account IDS (D-15a), so two accounts
+    that share a name stay apart; correction labels with no live account sit
+    in `by_label` (str keys), never merged into `by_account` (Pitfall 6).
+    Every visible live liquid account and every distinct label appear, even
+    when their contribution is zero; `total` adds both. Deliberately NOT honesty-gated — this
     is the raw arithmetic the additive-restoration invariant is asserted
     against.
     """
@@ -159,7 +170,6 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
         ]
         anchors = _anchor_dates(conn)
         liquid_anchor = _liquid_anchor(anchors)
-        live_names = set(anchors.keys())
 
         results: list[dict] = []
         for bucket in buckets:
@@ -167,43 +177,47 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
             month_end = end_excl - timedelta(days=1)
 
             live_by_account = {
-                name: Decimal(str(total))
-                for name, total in conn.execute(
-                    text(_LIVE_BY_ACCOUNT_SQL), {"end_excl": end_excl}
+                account_id: Decimal(str(total))
+                for account_id, total in conn.execute(
+                    text(_LIVE_BY_ACCOUNT_SQL), scope.uid_params({"end_excl": end_excl})
                 ).fetchall()
             }
-            recovered_by_label = {
-                label: Decimal(str(total))
-                for label, total in conn.execute(
-                    text(_RECOVERED_BY_LABEL_SQL), {"source": _SOURCE, "end_excl": end_excl}
-                ).fetchall()
-            }
+            recovered_by_account: dict[int, Decimal] = {}
+            recovered_by_label: dict[str, Decimal] = {}
+            for account_id, label, total in conn.execute(
+                text(_RECOVERED_BY_LABEL_SQL), scope.uid_params({"source": _SOURCE, "end_excl": end_excl})
+            ).fetchall():
+                if account_id is None:
+                    recovered_by_label[label] = Decimal(str(total))
+                else:
+                    recovered_by_account[account_id] = Decimal(str(total))
 
-            # Every live liquid account name appears even with zero rows in
+            # Every visible live liquid account appears even with zero rows in
             # this bucket (e.g. an account opened after end_excl), and every
             # distinct correction label appears even with zero recovered
-            # legs in this bucket (D-15) — the GROUP BY result alone omits
+            # legs in this bucket (D-15) -- the GROUP BY result alone omits
             # both cases.
-            labels = live_names | set(live_by_account) | set(recovered_by_label)
-            by_account: dict[str, Decimal] = {}
-            for label in labels:
-                live_value = live_by_account.get(label, Decimal("0.00"))
-                if label in live_names:
-                    account_anchor = anchors.get(label)
-                    gate_open = account_anchor is None or month_end < account_anchor
-                else:
-                    gate_open = liquid_anchor is None or month_end < liquid_anchor
+            by_account: dict[int, Decimal] = {}
+            for account_id, account_anchor in anchors.items():
+                gate_open = account_anchor is None or month_end < account_anchor
                 recovered_value = (
-                    recovered_by_label.get(label, Decimal("0.00")) if gate_open else Decimal("0.00")
+                    recovered_by_account.get(account_id, Decimal("0.00")) if gate_open else Decimal("0.00")
                 )
-                by_account[label] = (live_value + recovered_value).quantize(Decimal("0.01"))
+                live_value = live_by_account.get(account_id, Decimal("0.00"))
+                by_account[account_id] = (live_value + recovered_value).quantize(Decimal("0.01"))
+
+            by_label: dict[str, Decimal] = {}
+            gate_open = liquid_anchor is None or month_end < liquid_anchor
+            for label, recovered in recovered_by_label.items():
+                by_label[label] = (recovered if gate_open else Decimal("0.00")).quantize(Decimal("0.01"))
 
             results.append(
                 {
                     "month": bucket["month"],
                     "end_excl": end_excl,
                     "by_account": by_account,
-                    "total": sum(by_account.values(), Decimal("0.00")),
+                    "by_label": by_label,
+                    "total": sum(by_account.values(), Decimal("0.00")) + sum(by_label.values(), Decimal("0.00")),
                 }
             )
         return results
@@ -218,26 +232,26 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
 # renders it.
 
 
-def _needs_rate(by_account: dict, currency_by_name: dict) -> bool:
+def _needs_rate(by_account: dict, currency_by_key: dict) -> bool:
     return any(
-        currency_by_name.get(name, fx.BASE) != fx.BASE and value != 0
-        for name, value in by_account.items()
+        currency_by_key.get(key, fx.BASE) != fx.BASE and value != 0
+        for key, value in by_account.items()
     )
 
 
-def _to_idr_by_account(by_account: dict, currency_by_name: dict, rate: Decimal | None) -> dict | None:
+def _to_idr_by_account(by_account: dict, currency_by_key: dict, rate: Decimal | None) -> dict | None:
     """Per-account values in IDR. IDR (and correction labels, which default to
     IDR) and zero values pass through; a non-zero USD value is converted with
     `fx.at_rate`, or the whole map is None when that needs a rate we lack
     (D-14, D-15). Native amounts are never added across currencies."""
     out: dict = {}
-    for name, value in by_account.items():
-        if currency_by_name.get(name, fx.BASE) == fx.BASE or value == 0:
-            out[name] = value
+    for key, value in by_account.items():
+        if currency_by_key.get(key, fx.BASE) == fx.BASE or value == 0:
+            out[key] = value
         elif rate is None:
             return None
         else:
-            out[name] = fx.at_rate(value, rate)
+            out[key] = fx.at_rate(value, rate)
     return out
 
 
@@ -249,7 +263,7 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
     refuses to emit an unverified number (D-09).
 
     A month with no records equals the previous month because each balance is
-    a cumulative sum. The map is restricted to LIVE liquid account names in
+    a cumulative sum. The map is restricted to visible LIVE liquid accounts in
     every month (never `raw["total"]`, which still carries the "Investements"
     label and would double-count it against the investment half, research
     Pitfall 1). Recovered corrections count only before an account's first
@@ -261,13 +275,22 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
     weekend fallback), the newest month at today's rate, and only then
     added. A month whose needed rate is missing is a gap with reason
     `fx_unavailable`.
+
+    Accounts are keyed by id until the very end, where `liquid_by_account` is
+    keyed by display name: a name used by one visible account stays as is, and
+    when two share a name the higher id gets " (<id>)" appended (D-15a);
+    nothing is merged or dropped.
     """
     owns_conn = conn is None
     conn = conn or engine.connect()
     try:
         raw_rows = reconstructed_liquid_by_month(months=months, conn=conn)
-        earliest_liquid_tx = conn.execute(text(_EARLIEST_LIQUID_TX_SQL)).scalar()
-        currency_by_name = dict(conn.execute(text(_LIQUID_CURRENCY_SQL)).fetchall())
+        earliest_liquid_tx = conn.execute(text(_EARLIEST_LIQUID_TX_SQL), scope.uid_params()).scalar()
+        accounts = conn.execute(text(_LIQUID_ACCOUNTS_SQL), scope.uid_params()).fetchall()
+        currency_by_key = {i: currency for i, _name, currency in accounts}
+        display: dict[int, str] = {}
+        for account_id, name, _currency in accounts:  # ordered by id
+            display[account_id] = f"{name} ({account_id})" if name in display.values() else name
 
         # Pass 1: native arithmetic. planned entries are
         # (month, month_end, native by_account or None for a gap, basis, gap_reason).
@@ -277,7 +300,7 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
             if earliest_liquid_tx is None or month_end < earliest_liquid_tx:
                 planned.append((raw["month"], month_end, None, None, "pre_ledger"))
                 continue
-            by_account = {n: v for n, v in raw["by_account"].items() if n in currency_by_name}
+            by_account = dict(raw["by_account"])  # live accounts only; `by_label` stays behind (Pitfall 1)
             planned.append((raw["month"], month_end, by_account, "ledger_plus_corrections", None))
 
         # Rates (D-14, D-24): past months use the month-end rate (7-day weekend
@@ -286,7 +309,7 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
         last = len(planned) - 1
         missing = [
             me for i, (_m, me, ba, _b, _g) in enumerate(planned)
-            if ba is not None and i != last and _needs_rate(ba, currency_by_name)
+            if ba is not None and i != last and _needs_rate(ba, currency_by_key)
             and fx.cached_rate_within(conn, "USD", me) is None
         ]
         if missing:
@@ -296,7 +319,7 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
             if start <= end:
                 fx._store_range("USD", fx.BASE, start, end)
         spot_rate = None
-        if last >= 0 and planned[last][2] is not None and _needs_rate(planned[last][2], currency_by_name):
+        if last >= 0 and planned[last][2] is not None and _needs_rate(planned[last][2], currency_by_key):
             try:
                 spot_rate = fx.spot_stale_ok("USD", conn)[0]
             except fx.FxUnavailable:
@@ -309,13 +332,13 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
         for i, (month, month_end, by_account, basis, gap_reason) in enumerate(planned):
             if by_account is not None:
                 rate = None
-                if _needs_rate(by_account, currency_by_name):
+                if _needs_rate(by_account, currency_by_key):
                     if i == last:
                         rate = spot_rate
                     else:
                         found = fx.cached_rate_within(conn, "USD", month_end)
                         rate = found[0] if found else None
-                by_account = _to_idr_by_account(by_account, currency_by_name, rate)
+                by_account = _to_idr_by_account(by_account, currency_by_key, rate)
                 if by_account is None:
                     gap_reason = "fx_unavailable"
             if by_account is None:
@@ -334,7 +357,7 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
                 rows.append(
                     {
                         "month": month,
-                        "liquid_by_account": by_account,
+                        "liquid_by_account": {display[i]: v for i, v in by_account.items()},
                         "liquid_total": sum(by_account.values(), Decimal("0.00")),
                         "valuation_basis": basis,
                         "honest": True,
@@ -385,14 +408,18 @@ def liquid_drift_estimate(*, conn=None) -> Decimal | None:
         anchors = _anchor_dates(conn)
         if not any(anchors.values()):
             return None
-        currency_by_name = dict(conn.execute(text(_LIQUID_CURRENCY_SQL)).fetchall())
+        currency_by_key = {
+            i: currency for i, _name, currency in conn.execute(text(_LIQUID_ACCOUNTS_SQL), scope.uid_params()).fetchall()
+        }
         bound = Decimal("0.00")
-        for name, anchor in anchors.items():
+        for account_id, anchor in anchors.items():
             # Non-IDR accounts have no archival corrections: subtracting their
             # native adjustment from IDR corrections would mix units (Pitfall 6).
-            if anchor is None or currency_by_name.get(name, fx.BASE) != fx.BASE:
+            if anchor is None or currency_by_key.get(account_id, fx.BASE) != fx.BASE:
                 continue
-            params = {"source": _SOURCE, "name": name, "end_excl": anchor + timedelta(days=1)}
+            params = scope.uid_params(
+                {"source": _SOURCE, "account_id": account_id, "end_excl": anchor + timedelta(days=1)}
+            )
             corrections = Decimal(str(conn.execute(text(_ACCOUNT_CORRECTIONS_SQL), params).scalar()))
             adjustments = Decimal(
                 str(conn.execute(text(_ACCOUNT_ADJUSTMENT_TOTAL_SQL), params).scalar())

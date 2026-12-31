@@ -366,6 +366,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_check:
         _self_check()
         return 0
+    from backend import scope
+    from backend.evals.agent_eval import _admin_id
+
+    scope.CURRENT_USER_ID.set(_admin_id())
     if args.seed_check:
         return _do_seed_check()
     selected = [c for c in CASES if args.case in (None, c["id"])]

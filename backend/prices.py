@@ -16,14 +16,15 @@ alphanumeric before `yfinance.Ticker(f"{ticker}.JK")`.
 All money is Decimal(str(x)) — never float.
 """
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Callable
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from backend.models import Holding, PriceCache
+from backend.models import Holding, Platform, PriceCache
 
 # Fixed server-side ticker → CoinGecko coin-id map (SSRF mitigation, Pitfall 1/2):
 # CoinGecko ids are opaque slugs (symbols collide across ~10.6k symbols), so we
@@ -143,16 +144,21 @@ def is_stale(fetched_at: datetime | None, asset_type: str | None) -> bool:
     return datetime.now(timezone.utc) - fetched_at > ttl
 
 
-def _latest_price_row(db: Session, ticker: str) -> PriceCache | None:
+def _latest_price_row(db: Session, h: Holding) -> PriceCache | None:
+    """The newest price the holding's owner can see: another person's manual price is not theirs."""
+    owner = select(Platform.owner_user_id).where(Platform.id == h.platform_id).scalar_subquery()
     return db.scalars(
         select(PriceCache)
-        .where(PriceCache.ticker == ticker)
+        .where(PriceCache.ticker == h.ticker,
+               or_(PriceCache.owner_user_id.is_(None), PriceCache.owner_user_id == owner))
         .order_by(PriceCache.fetched_at.desc(), PriceCache.id.desc())
         .limit(1)
     ).first()
 
 
-def refresh_all_prices(db: Session, *, force: bool = False) -> dict:
+def refresh_all_prices(
+    db: Session, *, force: bool = False, platform_ids=None, budget: float | None = None
+) -> dict:
     """Route each DISTINCT ticker to its adapter and cache one fresh price (D-08/D-09).
 
     Price is platform-independent (Quick 260711-rb2: multiple holdings can now
@@ -163,40 +169,53 @@ def refresh_all_prices(db: Session, *, force: bool = False) -> dict:
     asset_type/coingecko_id — prefers a non-null coingecko_id when more than one
     holding disagrees). On a non-None result, insert a new price_cache row
     (source from the adapter). On None, leave the last row (marked stale
-    downstream). Per-ticker try/except means one failing/slow source never aborts
-    the batch (T-05-04-DEG). Does NOT commit — caller owns the transaction.
+    downstream). One failing source never aborts the batch (T-05-04-DEG). Does
+    NOT commit — caller owns the transaction.
+
+    `platform_ids` limits the refresh to those platforms' holdings (None: all).
+    `budget` caps the wait in seconds (None: wait for all); a ticker that misses
+    it counts as failed and its late answer is dropped.
 
     Returns {refreshed, skipped, failed} counts (per DISTINCT ticker, not per
     holding row).
     """
     refreshed = skipped = failed = 0
+    holdings = db.query(Holding)
+    if platform_ids is not None:
+        holdings = holdings.filter(Holding.platform_id.in_(platform_ids))
 
     # Group holdings by ticker so each ticker is fetched once. Prefer a
     # non-null coingecko_id when platforms disagree (Tier 1 override, D-12).
     by_ticker: dict[str, Holding] = {}
-    for h in db.query(Holding).all():
+    for h in holdings.all():
         if h.asset_type == "bond":
             continue  # an SBN is valued at face, it has no market price (261117-rw1)
         existing = by_ticker.get(h.ticker)
         if existing is None or (existing.coingecko_id is None and h.coingecko_id is not None):
             by_ticker[h.ticker] = h
 
+    due = []
     for ticker, h in by_ticker.items():
         adapter = PRICE_ADAPTERS.get(h.asset_type or "other", fetch_manual_price)
         if not force:
-            row = _latest_price_row(db, ticker)
+            row = _latest_price_row(db, h)
             if row is not None and not is_stale(row.fetched_at, h.asset_type):
                 skipped += 1
                 continue
-        try:
-            if adapter is fetch_crypto_price:
-                result = fetch_crypto_price(ticker, h.coingecko_id)
-            else:
-                result = adapter(ticker)
-        except Exception:
-            # Defensive: adapters are contracted never to raise, but a bad
-            # adapter must still not abort the batch.
-            result = None
+        args = (ticker, h.coingecko_id) if adapter is fetch_crypto_price else (ticker,)
+        due.append((ticker, adapter, args))
+
+    # Only the adapter calls run in threads; the session stays on this one.
+    # ponytail: the budget ends the wait, not the thread, so an abandoned call can outlive it
+    # (only CoinGecko sets a timeout, yfinance none); add one there if threads pile up.
+    pool = ThreadPoolExecutor(max_workers=8)
+    calls = [(ticker, pool.submit(adapter, *args)) for ticker, adapter, args in due]
+    done, _ = wait([future for _, future in calls], timeout=budget)
+    pool.shutdown(wait=False, cancel_futures=True)
+
+    for ticker, future in calls:
+        # Adapters are contracted never to raise, but a bad one must still not abort the batch.
+        result = future.result() if future in done and future.exception() is None else None
         if result is None:
             failed += 1
             continue

@@ -30,9 +30,11 @@ type Mock = {
 };
 
 /** Keeps every request off the live backend, then mocks the /api/mcp-servers routes. */
-async function boot(page: Page, init: Partial<Mock> = {}): Promise<Mock> {
+async function boot(page: Page, init: Partial<Mock> = {}, isAdmin = true): Promise<Mock> {
   const m: Mock = { list: [srv("zz-notes")], listStatus: 200, calls: [], q: { test: [], enable: [], tool: [] }, ...init };
   await page.route("**/api/**", (r) => r.fulfill({ status: 503, json: { detail: "mocked" } }));
+  await page.route("**/api/auth/me", (r) =>
+    r.fulfill({ json: { username: "sam", display_name: null, is_admin: isAdmin } }));
   await page.route("**/api/mcp-servers", (r) => {
     if (r.request().method() === "GET") {
       return m.listStatus === 200
@@ -88,6 +90,13 @@ const rowOf = (page: Page, slug: string) => page.locator(`[data-testid="mcp-row"
 const status = (page: Page) => page.getByTestId("mcp-status");
 
 test.describe("/settings External MCP servers card", () => {
+  test("a non-admin gets no card, heading or placeholder (D-17)", async ({ page }) => {
+    await boot(page, {}, false);
+    await expect(page.getByText("Password", { exact: false }).first()).toBeVisible(); // page has loaded
+    await expect(page.getByText("External MCP servers")).toHaveCount(0);
+    await expect(page.getByTestId("mcp-safety")).toHaveCount(0);
+  });
+
   test("safety line is verbatim; empty state and load error with retry", async ({ page }) => {
     const m = await boot(page, { list: [], listStatus: 500 });
     await expect(page.getByTestId("mcp-safety").locator("p").first()).toHaveText(SAFETY);

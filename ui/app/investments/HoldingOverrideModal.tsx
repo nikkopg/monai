@@ -3,7 +3,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import useDialog from "../components/useDialog";
 
-import { card, input, btn, label } from "../styles";
+import { card, input, btn, label, tokens } from "../styles";
+import { hint } from "../settings/mcpShared";
+import { extractDetail } from "../lib/api";
+import { fmtAmount } from "../lib/money";
 import type { PlatformOption, HoldingRow } from "./page";
 import { assetLabel } from "../overview/holdings";
 import BondFields from "./BondFields";
@@ -11,33 +14,42 @@ import { termsBody, termsFromInfo, termsValid, type BondTermsInput } from "../li
 
 // ---------------------------------------------------------------------------
 // HoldingOverrideModal — D-03 direct override escape hatch. Sets a holding's
-// position directly, bypassing the event ledger. Visually de-emphasized (a
-// muted italic warning caption above the fields); reachable via the small
-// "Add holding directly" text-link, not an equal-weight CTA. Dual-mode via
-// `editingHolding == null`: create -> POST /api/holdings, edit -> PUT
-// /api/holdings/{id}. Currency is fixed IDR (D-07), shown read-only.
+// position directly, bypassing the event ledger. Used on Investments (with a
+// muted italic warning) and by setup step 2 (`heading` and `intro`, 52-04).
+// Dual-mode via `editingHolding == null`: create -> POST /api/holdings, edit ->
+// PUT /api/holdings/{id}. A new holding is IDR or USD, starting as its
+// platform's currency; the backend keeps a dollar cost in rupiah, so an edit
+// shows the currency read-only and the cost as IDR.
 //
 // Quick 261117-rw1: asset type Bond (SBN) relabels Quantity to Nominal (IDR),
-// defaults avg cost to 1 and adds BondFields; the terms go out as `bond` (this
-// is also where a floating rate is edited when it resets).
+// fills an empty avg cost with 1 and adds BondFields; the terms go out as `bond`
+// (this is also where a floating rate is edited when it resets).
 // ---------------------------------------------------------------------------
 
 type Props = {
   editingHolding: HoldingRow | null;
   platforms: PlatformOption[];
+  // Setup's plain words: `heading` replaces the title and the submit label, `intro` the warning.
+  heading?: string;
+  intro?: string;
   onClose: () => void;
   onSaved: () => void;
 };
 
 const ASSET_TYPES = ["crypto", "idx_stock", "mutual_fund", "bond", "other"] as const;
 
+const help: React.CSSProperties = { ...hint, margin: "4px 0 0" };
+
 export default function HoldingOverrideModal({
   editingHolding,
   platforms,
+  heading,
+  intro,
   onClose,
   onSaved,
 }: Props) {
   const isEdit = editingHolding != null;
+  const title = heading ?? (isEdit ? "Save holding" : "Add holding directly");
 
   const [ticker, setTicker] = useState(editingHolding?.ticker ?? "");
   const [assetType, setAssetType] = useState<string>(
@@ -58,17 +70,29 @@ export default function HoldingOverrideModal({
   const [avgCost, setAvgCost] = useState(
     editingHolding ? String(editingHolding.avg_cost) : ""
   );
+  const [filled, setFilled] = useState(false); // the cost on screen is the dialog's 1, not the person's
   const [purchaseDate, setPurchaseDate] = useState("");
   const [coingeckoId, setCoingeckoId] = useState(
     editingHolding?.coingecko_id ?? ""
   );
 
   const bondMode = assetType === "bond";
+  const [picked, setPicked] = useState<string | null>(null); // null: follow the platform
+  const platformCcy = platforms.find((p) => String(p.id) === platformId)?.currency ?? "IDR";
+  const currency = isEdit ? editingHolding.currency ?? "IDR" : bondMode ? "IDR" : picked ?? platformCcy;
+  // The stored average is rupiah whatever the position's currency, so an edit shows it as such.
+  const costCcy = isEdit ? "IDR" : currency;
+  const total =
+    quantity !== "" && avgCost !== ""
+      ? `Total cost: ${costCcy === "USD" ? "" : "Rp "}${fmtAmount(Number(quantity) * Number(avgCost), costCcy)}`
+      : null;
+  const unpriced = assetType === "mutual_fund" || assetType === "other";
+  const id = useId();
   const [terms, setTerms] = useState<BondTermsInput>(termsFromInfo(editingHolding?.bond));
-  // IDR liquid accounts, fetched once and only when a bond is being set up.
-  const [coupAccounts, setCoupAccounts] = useState<{ id: number; name: string }[]>([]);
+  // IDR liquid accounts, fetched once and only when a bond is being set up. null: not loaded.
+  const [coupAccounts, setCoupAccounts] = useState<{ id: number; name: string }[] | null>(null);
   useEffect(() => {
-    if (!bondMode || coupAccounts.length > 0) return;
+    if (!bondMode || coupAccounts) return;
     let cancelled = false;
     (async () => {
       try {
@@ -79,13 +103,13 @@ export default function HoldingOverrideModal({
         if (!cancelled)
           setCoupAccounts(all.filter((a) => a.type === "liquid" && (a.currency ?? "IDR") === "IDR"));
       } catch {
-        // the select stays empty and Save stays disabled
+        // stays not loaded: the select is empty and Save stays disabled
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [bondMode, coupAccounts.length]);
+  }, [bondMode, coupAccounts]);
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +125,7 @@ export default function HoldingOverrideModal({
         avg_cost: parseFloat(avgCost),
         asset_type: assetType,
         platform_id: parseInt(platformId, 10),
-        currency: "IDR",
+        currency,
         coingecko_id: coingeckoId.trim() || null,
       };
       if (purchaseDate) body.purchase_date = purchaseDate;
@@ -116,26 +140,18 @@ export default function HoldingOverrideModal({
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
-      if (r.ok) {
+      }).catch(() => null);
+      if (r?.ok) {
         onSaved();
         onClose();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep status-based detail
-        }
-        setError(`Couldn't save holding: ${detail}. Nothing was changed.`);
+        // 502 and up is the proxy, not a refusal: the save may have gone through.
+        setError(
+          !r || r.status >= 502
+            ? "Couldn't save holding: monai can't be reached. Check your connection, then try again."
+            : `Couldn't save holding: ${await extractDetail(r)}. Nothing was changed.`
+        );
       }
-    } catch (e) {
-      setError(
-        `Couldn't save holding: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
     } finally {
       setSaving(false);
     }
@@ -166,29 +182,35 @@ export default function HoldingOverrideModal({
       <div
         style={{
           ...card,
-          maxWidth: 480,
+          maxWidth: 546, // border-box; the width this card has always drawn
           width: "100%",
           padding: 32,
           margin: 0,
-          // The bond fields make the card taller than a phone: scroll inside it
-          // so Save stays reachable (261117-rw1).
-          ...(bondMode ? { maxHeight: "calc(100dvh - 32px)", overflowY: "auto" as const } : {}),
+          // Help lines and bond fields make the card taller than a phone: scroll inside it
+          // so Save stays reachable.
+          maxHeight: "calc(100dvh - 32px)",
+          overflowY: "auto",
+          boxSizing: "border-box",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id={titleId} style={{ fontSize: 20, fontWeight: 600, margin: "0 0 8px" }}>
-          {isEdit ? "Save holding" : "Add holding directly"}
+          {title}
         </h2>
-        <p
-          style={{
-            ...label,
-            fontStyle: "italic",
-            marginBottom: 16,
-          }}
-        >
-          This directly sets the holding&apos;s position, bypassing the event
-          ledger. Prefer &quot;Log event&quot; for a normal buy/sell.
-        </p>
+        {intro ? (
+          <p style={{ ...label, marginBottom: 16 }}>{intro}</p>
+        ) : (
+          <p
+            style={{
+              ...label,
+              fontStyle: "italic",
+              marginBottom: 16,
+            }}
+          >
+            This directly sets the holding&apos;s position, bypassing the event
+            ledger. Prefer &quot;Log event&quot; for a normal buy/sell.
+          </p>
+        )}
         <form onSubmit={handleSubmit}>
           <div
             className="form-grid"
@@ -200,8 +222,9 @@ export default function HoldingOverrideModal({
             }}
           >
             <div>
-              <label style={label}>Ticker</label>
+              <label style={label} htmlFor={`${id}ticker`}>Ticker</label>
               <input
+                id={`${id}ticker`}
                 style={input}
                 required
                 value={ticker}
@@ -210,13 +233,24 @@ export default function HoldingOverrideModal({
               />
             </div>
             <div>
-              <label style={label}>Asset type</label>
+              <label style={label} htmlFor={`${id}type`}>Asset type</label>
               <select
+                id={`${id}type`}
                 style={input}
                 value={assetType}
+                aria-describedby={unpriced ? `${id}type-help` : undefined}
                 onChange={(e) => {
-                  setAssetType(e.target.value);
-                  if (e.target.value === "bond" && !isEdit && avgCost === "") setAvgCost("1");
+                  const next = e.target.value;
+                  setAssetType(next);
+                  if (isEdit) return;
+                  if (next === "bond" && avgCost === "") {
+                    setAvgCost("1");
+                    setFilled(true);
+                  } else if (next !== "bond" && filled) {
+                    // A cost nobody typed is never saved for anything but a bond.
+                    setAvgCost("");
+                    setFilled(false);
+                  }
                 }}
               >
                 {ASSET_TYPES.map((t) => (
@@ -225,10 +259,17 @@ export default function HoldingOverrideModal({
                   </option>
                 ))}
               </select>
+              {unpriced && (
+                <p id={`${id}type-help`} style={help}>
+                  monai can&apos;t look up this price. Set it from the holding&apos;s menu on Investments. Until then it
+                  isn&apos;t counted in your net worth.
+                </p>
+              )}
             </div>
             <div>
-              <label style={label}>Platform</label>
+              <label style={label} htmlFor={`${id}platform`}>Platform</label>
               <select
+                id={`${id}platform`}
                 style={input}
                 required
                 value={platformId}
@@ -247,30 +288,51 @@ export default function HoldingOverrideModal({
               )}
             </div>
             <div>
-              <label style={label}>{bondMode ? "Nominal (IDR)" : "Quantity"}</label>
+              <label style={label} htmlFor={`${id}qty`}>{bondMode ? "Nominal (IDR)" : "Quantity"}</label>
               <input
+                id={`${id}qty`}
                 style={input}
                 type="number"
                 step="any"
                 required
                 value={quantity}
+                aria-describedby={assetType === "idx_stock" ? `${id}qty-help` : undefined}
                 onChange={(e) => setQuantity(e.target.value)}
               />
+              {assetType === "idx_stock" && (
+                <p id={`${id}qty-help`} style={help}>
+                  Count shares, not lots (1 lot is 100 shares). Stocks here means Indonesian stocks; for any other,
+                  choose Other.
+                </p>
+              )}
             </div>
             <div>
-              <label style={label}>Avg cost (IDR)</label>
+              <label style={label} htmlFor={`${id}cost`}>Avg cost ({costCcy})</label>
               <input
+                id={`${id}cost`}
                 style={input}
                 type="number"
-                step="any"
+                min={bondMode ? "0" : undefined}
+                step={bondMode ? "0.01" : "any"}
                 required
                 value={avgCost}
-                onChange={(e) => setAvgCost(e.target.value)}
+                aria-describedby={total ? `${id}cost-help ${id}total` : `${id}cost-help`}
+                onChange={(e) => {
+                  setAvgCost(e.target.value);
+                  setFilled(false);
+                }}
               />
+              <p id={`${id}cost-help`} style={help}>
+                {bondMode
+                  ? "The price for each rupiah of nominal. Leave it at 1 if you paid face value; a bond bought at 101% costs 1.01. Use at most two decimals."
+                  : "What you paid for one unit, on average. Your app usually calls it average price or average cost."}
+              </p>
+              {total && <p id={`${id}total`} style={{ ...help, color: tokens.color.text }}>{total}</p>}
             </div>
             <div>
-              <label style={label}>Purchase date</label>
+              <label style={label} htmlFor={`${id}date`}>Purchase date</label>
               <input
+                id={`${id}date`}
                 style={input}
                 type="date"
                 value={purchaseDate}
@@ -278,48 +340,70 @@ export default function HoldingOverrideModal({
               />
             </div>
             <div>
-              <label style={label}>Currency</label>
-              <input style={input} value="IDR" readOnly disabled />
+              <label style={label} htmlFor={`${id}ccy`}>Currency</label>
+              {isEdit ? (
+                <input id={`${id}ccy`} style={input} value={currency} readOnly disabled />
+              ) : (
+                <select
+                  id={`${id}ccy`}
+                  style={{ ...input, minHeight: 44 }}
+                  value={currency}
+                  disabled={bondMode}
+                  onChange={(e) => setPicked(e.target.value)}
+                >
+                  <option>IDR</option>
+                  <option>USD</option>
+                </select>
+              )}
             </div>
+            {bondMode && coupAccounts?.length === 0 && (
+              <p style={{ ...help, gridColumn: "1 / -1", color: tokens.color.text }}>
+                A bond needs a rupiah account for its coupons, and you don&apos;t have one yet. Add one first, then
+                add the bond.
+              </p>
+            )}
             {bondMode && (
               <BondFields
                 value={terms}
                 onChange={setTerms}
                 nominal={parseFloat(quantity) || 0}
-                accounts={coupAccounts}
+                accounts={coupAccounts ?? []}
               />
             )}
             {assetType === "crypto" && (
               <div style={{ gridColumn: "1 / -1" }}>
-                <label style={label}>CoinGecko id (optional)</label>
+                <label style={label} htmlFor={`${id}coin`}>CoinGecko id (optional)</label>
                 <input
+                  id={`${id}coin`}
                   style={input}
                   value={coingeckoId}
                   placeholder="bittensor"
+                  aria-describedby={`${id}coin-help`}
                   onChange={(e) => setCoingeckoId(e.target.value)}
                 />
-                <p style={{ ...label, fontSize: "var(--fs-xs, 11px)", marginTop: 4 }}>
-                  Disambiguates tickers that map to multiple coins (e.g. TAO). Find
-                  the coin&apos;s API id on{" "}
-                  <a
-                    href="https://www.coingecko.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
+                <p id={`${id}coin-help`} style={help}>
+                  monai knows BTC, ETH, SOL, USDT, USDC, BNB, XRP, ADA, DOGE and MATIC. Any other coin needs its id, or it
+                  isn&apos;t counted in your net worth. The id is shown as API ID on the coin&apos;s page at{" "}
+                  <a href="https://www.coingecko.com" target="_blank" rel="noopener noreferrer">
                     coingecko.com
                   </a>
-                  : the URL slug, e.g. <code>bittensor</code>. Leave blank to use
-                  the default ticker mapping.
+                  , for example bittensor.
                 </p>
               </div>
             )}
           </div>
 
+          {error && (
+            <p role="alert" style={{ ...hint, color: tokens.color.terracottaText, margin: "16px 0 0", overflowWrap: "anywhere" }}>
+              {error}
+            </p>
+          )}
           <div
             style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
           >
             <button
               type="button"
+              disabled={saving}
               onClick={onClose}
               style={{
                 background: "transparent",
@@ -337,11 +421,8 @@ export default function HoldingOverrideModal({
               type="submit"
               disabled={saving || platforms.length === 0 || (bondMode && !termsValid(terms))}
             >
-              {saving ? "Saving…" : isEdit ? "Save holding" : "Add holding directly"}
+              {saving ? "Saving…" : title}
             </button>
-            {error && (
-              <span style={{ color: "#b5503f", fontSize: "var(--fs-xs, 12px)" }}>{error}</span>
-            )}
           </div>
         </form>
       </div>

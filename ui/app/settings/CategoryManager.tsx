@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import { tokens, card, input, btn, btnGhost, categoryPalette } from "../styles";
 import ConfirmDialog from "../overview/ConfirmDialog";
-import RowMenu from "../components/RowMenu";
+import RowMenu, { type RowMenuItem } from "../components/RowMenu";
 import useDialog from "../components/useDialog";
 
 // ---------------------------------------------------------------------------
@@ -44,6 +44,8 @@ type CategoryNode = {
 
 type Props = {
   onChanged: () => void;
+  // Edit, Merge and Delete are admin-only (D-19); the backend refuses them for anyone else.
+  isAdmin: boolean;
 };
 
 type EditFlow =
@@ -72,7 +74,7 @@ type DeleteFlow =
 type MergeFlow =
   | { stage: "idle" }
   | { stage: "picking"; from: CategoryNode; into: string }
-  | { stage: "confirming"; from: CategoryNode; into: string; affectedCount: number };
+  | { stage: "confirming"; from: CategoryNode; into: string };
 
 function flattenAll(nodes: CategoryNode[]): CategoryNode[] {
   return nodes.flatMap((n) => [n, ...flattenAll(n.children)]);
@@ -119,7 +121,7 @@ const badgeStyle: React.CSSProperties = {
   marginLeft: 8,
 };
 
-export default function CategoryManager({ onChanged }: Props) {
+export default function CategoryManager({ onChanged, isAdmin }: Props) {
   const [tree, setTree] = useState<CategoryNode[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
@@ -302,7 +304,7 @@ export default function CategoryManager({ onChanged }: Props) {
   function proceedToMergeConfirm() {
     if (mergeFlow.stage !== "picking") return;
     const { from, into } = mergeFlow;
-    setMergeFlow({ stage: "confirming", from, into, affectedCount: from.tx_count });
+    setMergeFlow({ stage: "confirming", from, into });
   }
 
   async function submitMerge() {
@@ -442,6 +444,20 @@ export default function CategoryManager({ onChanged }: Props) {
     );
   }
 
+  // The admin gets the whole menu; everyone else only "Add subcategory" (none at the depth limit).
+  function menuItems(node: CategoryNode, depth: number): RowMenuItem[] {
+    const add = depth < 2 ? [{ label: "Add subcategory", onSelect: () => startAdd(node.id) }] : [];
+    if (!isAdmin) return add;
+    return [
+      ...add,
+      { label: "Edit", onSelect: () => startEdit(node) },
+      { label: "Merge into…", onSelect: () => openMergePicker(node) },
+      node.is_system
+        ? { label: "Delete", disabled: true, title: "System category: can't be deleted.", onSelect: () => {} }
+        : { label: "Delete", destructive: true, onSelect: () => setDeleteFlow({ stage: "confirm", node }) },
+    ];
+  }
+
   function renderRow(node: CategoryNode, depth: number) {
     const isExpandable = depth === 0 || node.children.length > 0;
     const isExpanded = expandedIds.has(node.id);
@@ -523,29 +539,15 @@ export default function CategoryManager({ onChanged }: Props) {
                   System category: can&apos;t be deleted.
                 </span>
               )}
-              <div style={{ marginLeft: "auto", paddingRight: 8 }}>
-                <RowMenu
-                  className="cat-actions"
-                  label={`Category options: ${node.name}`}
-                  items={[
-                    ...(depth < 2 ? [{ label: "Add subcategory", onSelect: () => startAdd(node.id) }] : []),
-                    { label: "Edit", onSelect: () => startEdit(node) },
-                    { label: "Merge into…", onSelect: () => openMergePicker(node) },
-                    node.is_system
-                      ? {
-                          label: "Delete",
-                          disabled: true,
-                          title: "System category: can't be deleted.",
-                          onSelect: () => {},
-                        }
-                      : {
-                          label: "Delete",
-                          destructive: true,
-                          onSelect: () => setDeleteFlow({ stage: "confirm", node }),
-                        },
-                  ]}
-                />
-              </div>
+              {menuItems(node, depth).length > 0 && (
+                <div style={{ marginLeft: "auto", paddingRight: 8 }}>
+                  <RowMenu
+                    className="cat-actions"
+                    label={`Category options: ${node.name}`}
+                    items={menuItems(node, depth)}
+                  />
+                </div>
+              )}
             </>
           )}
         </div>
@@ -656,7 +658,7 @@ export default function CategoryManager({ onChanged }: Props) {
 
       {mergeFlow.stage === "confirming" && (
         <ConfirmDialog
-          message={`Merge "${mergeFlow.from.name}" into "${mergeFlow.into}"? ${mergeFlow.affectedCount} transactions will be updated. This can't be undone.`}
+          message={`Merge "${mergeFlow.from.name}" into "${mergeFlow.into}"? Every record in "${mergeFlow.from.name}" moves, including other people's records you can't see. This can't be undone.`}
           confirmLabel="Merge"
           onCancel={() => setMergeFlow({ stage: "idle" })}
           onConfirm={submitMerge}

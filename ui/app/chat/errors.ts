@@ -41,6 +41,10 @@ export const ERROR_COPY: Record<string, { title: string; body: string }> = {
     title: "Chat isn't authorized",
     body: "monai has no API key configured for this page. Set the server key, reload, and ask again.",
   },
+  busy: {
+    title: "monai is busy with other chats",
+    body: "Other chats are using the model right now. Try again in a minute. Nothing was changed.",
+  },
   unknown: {
     title: "Something went wrong",
     body: "monai hit an unexpected error. Nothing was changed. Retry, and if it keeps happening check the server log.",

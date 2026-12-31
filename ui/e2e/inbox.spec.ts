@@ -19,6 +19,7 @@ import {
   ids,
   iso,
   mockInbox,
+  mockMe,
   proposal,
   transferProposal,
   txRow,
@@ -876,6 +877,46 @@ test.describe("states", () => {
       if (alert) await expect(card.getByRole("alert")).toHaveText(alert);
     });
   }
+
+  test("approve losing a race names the decider, with no error line", async ({ page }) => {
+    await liveLog(page);
+    await mockInbox(page, {
+      list: [oneRow()],
+      respond: {
+        approve: {
+          status: 409,
+          body: { detail: "Already approved by sam", status: "confirmed", decided_by: "sam" },
+        },
+      },
+    });
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await approveBtn(card).click();
+    await expect(statusOf(page, ids.c)).toHaveText("✓ Approved by sam");
+    await expect(statusOf(page, ids.c)).toBeFocused();
+    await expect(approveBtn(card)).toHaveCount(0);
+    await expect(rejectBtn(card)).toHaveCount(0);
+    await expect(card.getByRole("alert")).toHaveCount(0);
+    await expect(card).not.toContainText("Couldn't");
+    await expect.poll(() => heard(page)).toContain("Already approved by sam");
+  });
+
+  test("reject losing a race names the decider", async ({ page }) => {
+    await mockInbox(page, {
+      list: [oneRow()],
+      respond: {
+        reject: {
+          status: 409,
+          body: { detail: "Already rejected by sam", status: "rejected", decided_by: "sam" },
+        },
+      },
+    });
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await rejectBtn(card).click();
+    await expect(statusOf(page, ids.c)).toHaveText("Rejected by sam · nothing changed");
+    await expect(card.getByRole("alert")).toHaveCount(0);
+  });
 
   test("approve answered 409 superseded links to the newer card", async ({ page }) => {
     await mockInbox(page, {
@@ -1823,5 +1864,117 @@ test.describe("261121-q4n: remaining Inbox findings", () => {
     await openInbox(page);
     await expect(art(page, "Add 1 transfer")).toBeVisible();
     await expect(page.getByText(/A proposal from Claude carries a code/)).toHaveCount(0);
+  });
+});
+
+// ===========================================================================
+// Phase 50 plan 10: attribution on shared cards and the member view (D-05, D-08, D-12, D-20).
+// Synthetic usernames only.
+// ===========================================================================
+test.describe("50-10: who proposed, who decided", () => {
+
+  test("a member sees who proposed a shared card, with no chat line and no code box", async ({ page }) => {
+    await mockInbox(page, {
+      list: [oneRow({ created_by: "sam", shared: true, code: null, channel: "mcp" })],
+    });
+    await mockMe(page, "riley");
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await expect(card).toContainText("Proposed 3 min ago by sam");
+    await expect(card.getByText("From your chat")).toHaveCount(0);
+    await expect(card.getByRole("link", { name: "View chat" })).toHaveCount(0);
+    await expect(card.getByText("K7Q2MX")).toHaveCount(0);
+    await expect(approveBtn(card)).toBeVisible();
+    await expect(rejectBtn(card)).toBeVisible();
+  });
+
+  test("the creator's shared card says by you, and settles with by you", async ({ page }) => {
+    await mockInbox(page, { list: [oneRow({ created_by: "sam", shared: true })] });
+    await mockMe(page, "sam");
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await expect(card).toContainText("Proposed 3 min ago by you");
+    await approveBtn(card).click();
+    await expect(statusOf(page, ids.c)).toContainText("✓ Approved by you · ");
+    await expect(statusOf(page, ids.c).getByRole("link", { name: "View in Records" })).toBeVisible();
+  });
+
+  test("rejecting a shared card reads by you", async ({ page }) => {
+    await mockInbox(page, { list: [oneRow({ created_by: "sam", shared: true })] });
+    await mockMe(page, "sam");
+    await openInbox(page);
+    await rejectBtn(byId(page, ids.c)).click();
+    await expect(statusOf(page, ids.c)).toHaveText("Rejected by you · nothing changed");
+  });
+
+  test("a creator-only card is exactly today's card", async ({ page }) => {
+    await mockInbox(page, { list: [oneRow({ created_by: "sam", shared: false })] });
+    await mockMe(page, "sam");
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await expect(card).toContainText("Proposed 3 min ago");
+    await expect(card).not.toContainText(" by ");
+    await approveBtn(card).click();
+    await expect(statusOf(page, ids.c)).toContainText("✓ Approved · ");
+    await expect(statusOf(page, ids.c)).not.toContainText("by you");
+  });
+
+  test("a double submit that loses to yourself reads by you", async ({ page }) => {
+    await mockInbox(page, {
+      list: [oneRow({ created_by: "sam", shared: true })],
+      respond: {
+        approve: { status: 409, body: { detail: "Already approved by sam", status: "confirmed", decided_by: "sam" } },
+      },
+    });
+    await mockMe(page, "sam");
+    await openInbox(page);
+    await approveBtn(byId(page, ids.c)).click();
+    await expect(statusOf(page, ids.c)).toHaveText("✓ Approved by you");
+  });
+
+  for (const [name, who] of [
+    ["me still failing", null],
+    ["me not mocked", undefined],
+  ] as const) {
+    test(`${name}: the other person is named, never "you"`, async ({ page }) => {
+      await mockInbox(page, { list: [oneRow({ created_by: "sam", shared: true })] });
+      if (who !== undefined) await mockMe(page, who);
+      await openInbox(page);
+      const card = byId(page, ids.c);
+      await expect(card).toBeVisible();
+      // me stays empty, so no attribution at all renders: never a guess like "by you"
+      await expect(card).not.toContainText("by you");
+      await expect(card).not.toContainText(" by sam");
+    });
+  }
+
+  test("a 422 lost-access answer keeps the card live with the backend line", async ({ page }) => {
+    const detail = "You no longer have access to an account this change touches. Nothing was changed.";
+    await mockInbox(page, { list: [oneRow()], respond: { approve: { status: 422, detail } } });
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await approveBtn(card).click();
+    await expect(card.getByRole("alert")).toHaveText(`Couldn't apply: ${detail}`);
+    await expect(statusOf(page, ids.c)).toContainText("Waiting for you");
+  });
+
+  test("a long username does not scroll the card sideways at 375px", async ({ page }) => {
+    const long = "x".repeat(40);
+    await page.setViewportSize({ width: 375, height: 800 });
+    await mockInbox(page, {
+      list: [oneRow({ created_by: long, shared: true })],
+      respond: {
+        approve: { status: 409, body: { detail: "x", status: "confirmed", decided_by: long } },
+      },
+    });
+    await mockMe(page, "riley");
+    await openInbox(page);
+    const card = byId(page, ids.c);
+    await expect(card).toContainText(`by ${long}`);
+    await approveBtn(card).click();
+    await expect(statusOf(page, ids.c)).toHaveText(`✓ Approved by ${long}`);
+    const fits = await card.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    expect(fits).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

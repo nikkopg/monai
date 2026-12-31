@@ -40,8 +40,17 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from backend.scope import CURRENT_PROPOSAL_ID, CURRENT_USER_ID, current_user_id
+
+# Phase 47 ownership (migration 026). Owner roots take `default=current_user_id`, which raises
+# when no user is in context, so a create path that forgot to stamp fails loudly. Attribution
+# columns take `CURRENT_USER_ID.get`, which gives NULL for a system job. No owner or actor
+# column has a database default, and none declares a foreign key to users: there is no users
+# model here, so the ORM would raise NoReferencedTableError at flush. Those foreign keys live
+# in migration 026 only, as 020's composite FK does.
 
 
 class Base(DeclarativeBase):
@@ -52,7 +61,8 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    owner_user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)
     # DB-enforced liquid/investment discriminator (ACCT-03, migration 010):
     # CHECK ck_accounts_type + NOT NULL + server_default 'liquid' — mirrors
     # PortfolioEvent.currency's server_default idiom.
@@ -67,6 +77,8 @@ class Account(Base):
         back_populates="account"
     )
 
+    __table_args__ = (UniqueConstraint("owner_user_id", "name", name="uq_accounts_owner_name"),)
+
 
 class Platform(Base):
     """Investment platform / broker / exchange an instrument is held on (D-17).
@@ -79,12 +91,13 @@ class Platform(Base):
     __tablename__ = "platforms"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(
-        String(128), unique=True, index=True, nullable=False
-    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    owner_user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)
     kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Starting currency for a NEW ticker in the buy/sell form only; converts nothing.
     currency: Mapped[str] = mapped_column(String(8), server_default="IDR", nullable=False)
+
+    __table_args__ = (UniqueConstraint("owner_user_id", "name", name="uq_platforms_owner_name"),)
 
 
 class Category(Base):
@@ -168,6 +181,19 @@ class Transaction(Base):
     transfer_pair_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, index=True,
     )
+    # Attribution only (ownership still derives from account_id): who created and who last
+    # edited the row. NULL created_by means a system job; updated_by is NULL until an edit.
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=CURRENT_USER_ID.get
+    )
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, onupdate=CURRENT_USER_ID.get
+    )
+    # The proposal that created the row (migration 028); NULL for a direct write. No FK: a proposal
+    # may be deleted or expire without touching the record.
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True, default=CURRENT_PROPOSAL_ID.get
+    )
 
     account: Mapped["Account | None"] = relationship(
         back_populates="transactions"
@@ -188,6 +214,8 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()", nullable=False
     )
+    # The acting user; NULL for a system job.
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, default=CURRENT_USER_ID.get)
 
 
 class Proposal(Base):
@@ -244,6 +272,12 @@ class Proposal(Base):
     message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
     )
+    created_by_user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)
+    # Set when a person confirms or rejects; expired and superseded are system transitions.
+    decided_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scope_account_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), nullable=False, server_default=text("'{}'")
+    )
 
 
 class Thread(Base):
@@ -259,6 +293,7 @@ class Thread(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)
     title: Mapped[str] = mapped_column(Text, server_default="", nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_upto_seq: Mapped[int] = mapped_column(
@@ -572,6 +607,7 @@ class ClosedPosition(Base):
     platform_id: Mapped[int | None] = mapped_column(
         ForeignKey("platforms.id", ondelete="SET NULL"), nullable=True
     )
+    owner_user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)
     realized_pnl: Mapped[Decimal] = mapped_column(Numeric(28, 8), nullable=False)
     close_date: Mapped[date] = mapped_column(Date, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -615,6 +651,9 @@ class PriceCache(Base):
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default="now()", nullable=False
     )
+    # Manual overrides belong to a user; fetched prices stay NULL (global). No default on
+    # purpose: a fetched price must never be stamped, the manual-price path sets it.
+    owner_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class FxRateCache(Base):
@@ -678,3 +717,4 @@ class PortfolioValueHistory(Base):
     platform_id: Mapped[int | None] = mapped_column(
         ForeignKey("platforms.id"), index=True, nullable=True
     )
+    owner_user_id: Mapped[int] = mapped_column(Integer, nullable=False, default=current_user_id)

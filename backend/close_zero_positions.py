@@ -22,6 +22,7 @@ from decimal import Decimal
 
 from sqlalchemy import func, inspect, select
 
+from backend import scope, users
 from backend.db import SessionLocal, engine
 from backend.models import ClosedPosition, Holding, PortfolioEvent, PortfolioValueHistory, Transaction
 from backend.portfolio import _realized_for_position
@@ -147,19 +148,21 @@ def main(argv=None) -> int:
     if not inspect(engine).has_table("closed_positions"):
         print("The closed_positions table is missing: run `alembic upgrade head` first.")
         return 1
-    db = SessionLocal()
-    try:
-        rep = run(db, apply=args.apply)
-    except Exception as exc:
-        db.rollback()
-        print(f"Failed: {exc}")
-        if "nothing was changed" not in str(exc):
-            print("Nothing was changed.")
-        return 1
-    finally:
-        db.close()
-    _print(rep)
-    return 0
+    # Entry points with no request act as the admin until Phase 50 (D-11); the schema checks above read no owned row.
+    with scope.as_user(users.admin_user_id()):
+        db = SessionLocal()
+        try:
+            rep = run(db, apply=args.apply)
+        except Exception as exc:
+            db.rollback()
+            print(f"Failed: {exc}")
+            if "nothing was changed" not in str(exc):
+                print("Nothing was changed.")
+            return 1
+        finally:
+            db.close()
+        _print(rep)
+        return 0
 
 
 if __name__ == "__main__":

@@ -64,12 +64,14 @@ type Props = {
   onPageIds: ReadonlySet<string>;
   replacementId: string | null;
   onBusy: (id: string, busy: boolean) => void;
-  onSettle: (id: string, phase: CardPhase) => void;
+  onSettle: (id: string, phase: CardPhase, decidedBy?: string) => void;
   onRows: (id: string, rows: ProposalRow[]) => void;
   announce: (msg: string) => void;
   categories: string[];
   /** Accounts by id, to name what edits and balance adjustments touch; empty until loaded. */
   accounts: ReadonlyMap<number, InboxAccount>;
+  /** The viewer's username; "" until known, and no "you" wording renders before then. */
+  me: string;
 };
 
 const c = tokens.color;
@@ -254,6 +256,7 @@ export default function InboxCard({
   announce,
   categories,
   accounts,
+  me,
 }: Props) {
   const p = card.proposal;
   const id = p.id;
@@ -276,6 +279,9 @@ export default function InboxCard({
   const [amountDraft, setAmountDraft] = useState("");
 
   const blocked = offline || busy !== null;
+  // The viewer is "you" in their own attribution; unknown (me === "") never is.
+  const who = (name: string) => (me !== "" && name === me ? "you" : name);
+  const byYou = me !== "" && p.shared === true ? " by you" : "";
 
   const statusRef = useRef<HTMLSpanElement>(null);
   const codeRef = useRef<HTMLElement>(null);
@@ -324,9 +330,15 @@ export default function InboxCard({
 
   /** Map a non-2xx response onto a phase and/or an error line. */
   async function fail(r: Response) {
-    const o = mapActionResponse(r.status, await extractDetail(r));
+    const body = await r.clone().json().catch(() => null);
+    const o = mapActionResponse(r.status, await extractDetail(r), body);
     if (o.kind === "phase") {
-      onSettle(id, o.phase);
+      // A lost race is a status: the label takes focus and the live region names the winner.
+      if (o.decidedBy) {
+        focusStatus.current = true;
+        announce(`Already ${o.phase === "approvedElsewhere" ? "approved" : "rejected"} by ${who(o.decidedBy)}`);
+      }
+      onSettle(id, o.phase, o.decidedBy);
       if (o.message) setError(o.message);
     } else if (o.kind === "error") {
       setError(o.message);
@@ -482,7 +494,7 @@ export default function InboxCard({
     // A way to see what was just written (261121-kwu); undo is still Records' row menu.
     status = (
       <>
-        {"✓ Approved · " + hhmm(card.settledAt ?? nowMs) + " · "}
+        {"✓ Approved" + byYou + " · " + hhmm(card.settledAt ?? nowMs) + " · "}
         <Link href={recordsHref(p, accounts)} style={{ color: c.green, textDecoration: "underline" }}>
           View in Records
         </Link>
@@ -490,12 +502,12 @@ export default function InboxCard({
     );
     statusColor = c.green;
   } else if (card.phase === "approvedElsewhere") {
-    status = "✓ Approved elsewhere";
+    status = card.decidedBy ? `✓ Approved by ${who(card.decidedBy)}` : "✓ Approved elsewhere";
     statusColor = c.green;
   } else if (card.phase === "rejected") {
-    status = "Rejected · nothing changed";
+    status = `Rejected${byYou} · nothing changed`;
   } else if (card.phase === "rejectedElsewhere") {
-    status = "Rejected elsewhere · nothing changed";
+    status = card.decidedBy ? `Rejected by ${who(card.decidedBy)} · nothing changed` : "Rejected elsewhere · nothing changed";
   } else if (card.phase === "expired") {
     status = "Expired · ask again to redo this";
   } else if (card.phase === "superseded") {
@@ -556,13 +568,19 @@ export default function InboxCard({
           id={`inbox-status-${id}`}
           ref={statusRef}
           tabIndex={-1}
-          style={{ fontSize: "var(--fs-xs, 12px)", fontWeight: 600, color: statusColor }}
+          style={{ fontSize: "var(--fs-xs, 12px)", fontWeight: 600, color: statusColor, overflowWrap: "anywhere" }}
         >
           {status}
         </span>
       </div>
       <div style={{ marginTop: 4, fontSize: "var(--fs-xs, 12px)", color: c.muted3 }}>
         Proposed {relativeAge(Date.parse(p.created_at), nowMs)}
+        {me !== "" && p.created_by && (p.created_by !== me || p.shared) && (
+          <>
+            {" by "}
+            <span style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{who(p.created_by)}</span>
+          </>
+        )}
       </div>
       {/* Where a chat proposal came from (261121-m17), like an upload's file line. */}
       {(p.request || p.thread_id) && (

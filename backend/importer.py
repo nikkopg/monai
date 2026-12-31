@@ -4,6 +4,10 @@ Wallet by BudgetBakers CSV import.
 Self-contained (does not import from the throwaway poc/ package). Parses the
 semicolon-delimited Wallet export, validates required columns, enforces a single
 primary currency, and bulk-inserts into Postgres via SQLAlchemy.
+
+Rows go only into accounts the importer owns, found by exact name; an unknown name creates
+an owned IDR account. A name that matches an account shared with the importer (any letter
+case) refuses the whole file before anything is written (D-23).
 """
 
 import csv
@@ -13,6 +17,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from backend import scope
 from backend.models import Account, Transaction
 
 logger = logging.getLogger(__name__)
@@ -108,8 +113,11 @@ def parse_csv(text_content: str, primary_currency: str | None = None) -> tuple[l
 
 
 def _get_or_create_account(db: Session, name: str) -> Account:
-    acc = db.query(Account).filter(Account.name == name).one_or_none()
+    acc = scope.resolve_writable_account(db, name)
     if acc is None:
+        from backend.writes import _refuse_taken_account_name  # lazy: writes imports this module
+
+        _refuse_taken_account_name(db, name)  # D-11: no second account differing only in case
         # Auto-created accounts are always IDR; a USD account only comes from the account manager (Phase 44).
         acc = Account(name=name, currency="IDR")
         db.add(acc)
@@ -136,15 +144,38 @@ def _load_category_id_map(db: Session) -> tuple[dict[str, int], int]:
     return name_to_id, uncategorized[0]
 
 
+def _owned_by_name(db: Session, rows: list[dict]) -> dict[str, Account]:
+    """The importer's owned accounts by exact name (unique per owner). Raises ValueError when a file
+    names a shared account, the first in alphabetical order so the message is stable."""
+    names = {r["account"] for r in rows}
+    if not names:
+        return {}
+    owned = {a.name: a for a in db.query(Account).filter(Account.id.in_(scope.owned_account_ids()))}
+    shared = {a.name.lower() for a in db.query(Account).filter(
+        Account.id.in_(scope.visible_account_ids()), Account.id.not_in(scope.owned_account_ids()))}
+    from backend.writes import _refuse_taken_account_name  # lazy: writes imports this module
+
+    new: dict[str, str] = {}
+    for name in sorted(names - owned.keys()):
+        if name.lower() in shared:
+            raise ValueError(f"'{name}' is shared with you, and imports can only go into your own accounts. "
+                             "Change that account name in the file")
+        _refuse_taken_account_name(db, name)  # D-11: an owned account differing only in case
+        if (other := new.setdefault(name.lower(), name)) != name:
+            raise ValueError(f"The file names one account two ways, '{other}' and '{name}'. Use one spelling")
+    return owned
+
+
 def insert_rows(db: Session, rows: list[dict]) -> tuple[int, int]:
     """Insert rows; returns (inserted, skipped). A row whose currency differs from
     its account's (IDR for an account that does not exist yet) is skipped and
     counted, never inserted and never given a new account (D-07)."""
     name_to_id, uncategorized_id = _load_category_id_map(db)
+    accounts = _owned_by_name(db, rows)  # refuses a shared name before the first write
     inserted = skipped = 0
     mismatches: dict[tuple[str, str, str], int] = {}  # (account, row currency, account currency) -> rows
     for r in rows:
-        acc = db.query(Account).filter(Account.name == r["account"]).one_or_none()
+        acc = accounts.get(r["account"])
         target = acc.currency if acc is not None else "IDR"
         row_cur = (r["currency"] or "").strip().upper()
         if row_cur != target:
@@ -153,7 +184,10 @@ def insert_rows(db: Session, rows: list[dict]) -> tuple[int, int]:
             skipped += 1
             continue
         if acc is None:
-            acc = _get_or_create_account(db, r["account"])
+            # Auto-created accounts are always IDR; a USD account only comes from the account manager (Phase 44).
+            acc = accounts[r["account"]] = Account(name=r["account"], currency="IDR")
+            db.add(acc)
+            db.flush()  # assign id; the owner is stamped from the acting user
         db.add(Transaction(
             date=r["date"],
             amount=r["amount"],

@@ -5,7 +5,7 @@ monai is a single-user finance app: every UI dev/start/e2e Next.js server
 must listen on 127.0.0.1 only, never the LAN. CI has no UI test runner, so
 this check lives in the backend suite instead, where CI already runs it.
 
-No DB, no fixtures, no backend import — this module only reads two files
+No DB, no fixtures, no backend import — this module only reads files
 under ui/.
 """
 
@@ -70,3 +70,27 @@ def test_guard_flags_unbound_command():
         "next dev -H=127.0.0.1",
     ):
         assert _binds_localhost(good), good
+
+
+# Built from halves so this file stays greppable for the name without matching itself.
+_OLD_UI_PASSWORD_VAR = "MONAI_UI_" + "PASSWORD"
+_HASHING_RE = re.compile(r"pbkdf2|scrypt|bcrypt|argon2", re.IGNORECASE)
+_UI_SOURCES = ("app", "e2e", "middleware.ts", "playwright.config.ts", "next.config.js")
+_UI_EXTS = {".ts", ".tsx", ".js", ".cjs", ".mjs"}
+
+
+def test_ui_has_no_password_hashing():
+    """AUTH-07: passwords are hashed only in the backend; CI has no UI runner, so this guard lives in pytest."""
+    files = []
+    for name in _UI_SOURCES:
+        root = UI / name
+        for p in [root] if root.is_file() else root.rglob("*"):
+            if p.suffix in _UI_EXTS and p.is_file() and not {"node_modules", ".next"} & set(p.parts):
+                files.append(p)
+    assert len(files) > 20, "guard scanned almost nothing (vacuous)"
+    bad = [
+        str(p.relative_to(UI))
+        for p in files
+        if _HASHING_RE.search(text := p.read_text(encoding="utf-8", errors="replace")) or _OLD_UI_PASSWORD_VAR in text
+    ]
+    assert bad == [], f"password hashing or the old shared UI password under ui/: {bad}"

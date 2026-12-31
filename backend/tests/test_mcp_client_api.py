@@ -366,7 +366,8 @@ def test_policy_per_tool_with_audit(live):
 def _thread(live):
     tid = uuid.uuid4()
     with SessionLocal() as db:
-        db.execute(text("INSERT INTO threads (id, title) VALUES (:i, 'ZZ selection')"), {"i": tid})
+        db.execute(text("INSERT INTO threads (id, title, user_id) VALUES (:i, 'ZZ selection', "
+                 "(SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"), {"i": tid})
         db.commit()
     live.threads.append(tid)
     return tid

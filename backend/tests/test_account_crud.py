@@ -179,6 +179,16 @@ def test_delete_no_transactions_succeeds_and_audits(client, api_key, db_session)
     assert _audit_rows(db_session, acc_id, "delete") == 1
 
 
+def test_delete_twice_answers_not_found_like_a_missing_id(client, api_key, db_session):
+    acc_id = _make_account(db_session, _unique_name("AccTwice"))
+    h = {"MONAI_API_KEY": api_key}
+    assert client.delete(f"/accounts/{acc_id}", headers=h).status_code == 200
+    again = client.delete(f"/accounts/{acc_id}", headers=h)
+    missing = client.delete("/accounts/2000000000", headers=h)
+    assert again.status_code == missing.status_code == 404
+    assert again.text.replace(str(acc_id), "<id>") == missing.text.replace("2000000000", "<id>")
+
+
 # ---------------------------------------------------------------------------
 # DELETE with transactions + no reassign_to → 422 with affected_count (D-06)
 # ---------------------------------------------------------------------------

@@ -215,40 +215,19 @@ def test_transfer_pair_closure_all_55(migration):
 
 @requires_fixture
 def test_migration_blast_radius(migration, db_session):
-    """RECON-01 — exercising the real insert path changes ONLY
-    net_worth_corrections (+177) and audit_log (+1); transactions/accounts and
-    every other table are untouched, and the session is always rolled back."""
-    conn = db_session.connection()
-    try:
-        conn.execute(
-            text("DELETE FROM net_worth_corrections WHERE source = :s"),
-            {"s": _SOURCE},
-        )
-        before = migration._table_counts(conn)
-        migration.backfill_corrections(conn)
-        after = migration._table_counts(conn)
+    """RECON-01 — read-only: the migration's rows are all still there, 177 of them.
 
-        assert after["net_worth_corrections"] - before["net_worth_corrections"] == 177
-        assert after["audit_log"] - before["audit_log"] == 1
-        for table in sorted(set(before) | set(after)):
-            if table in ("net_worth_corrections", "audit_log"):
-                continue
-            delta = after.get(table, 0) - before.get(table, 0)
-            assert delta == 0, f"{table} changed by {delta}"
-        # explicit — the two tables RECON-01 forbids touching
-        assert after["transactions"] - before["transactions"] == 0
-        assert after["accounts"] - before["accounts"] == 0
-    finally:
-        db_session.rollback()
-
-    # Prove the test left nothing behind: a fresh connection sees the original 177.
+    The insert path's blast radius (net_worth_corrections +177, audit_log +1, nothing else)
+    is proven by the migration's own abort checks and by monai_test runs, never by writing
+    to the live database. This test only counts rows."""
     from backend.db import engine
+
     with engine.connect() as c:
-        residual = c.execute(
+        present = c.execute(
             text("SELECT count(*) FROM net_worth_corrections WHERE source = :s"),
             {"s": _SOURCE},
         ).scalar()
-    assert residual == 177, residual
+    assert present == 177, present
 
 
 def test_no_live_importer_or_write_calls(migration):
@@ -380,11 +359,15 @@ def test_additive_restoration_invariant(db_session):
             gate_open = account_anchor is None or month_end < account_anchor
             recovered = _correction_sum(name, end_excl) if gate_open else Decimal("0.00")
             expected = live_sum + recovered
-            assert reconstructed[name] == expected, (
-                bucket["month"], name, reconstructed[name], expected
+            assert reconstructed[account_id] == expected, (
+                bucket["month"], name, reconstructed[account_id], expected
             )
 
-        for label, value in reconstructed.items():
+        # 48-07: by_account is keyed by account id and correction labels with no live
+        # account sit in by_label; fold both back to one label -> value map for this guard.
+        labelled = {name: reconstructed[account_id] for name, account_id in accounts.items()}
+        labelled.update(bucket["by_label"])
+        for label, value in labelled.items():
             live_sum = _live_ledger_sum(accounts[label], end_excl) if label in accounts else Decimal("0.00")
             delta = value - live_sum
             own_correction = _correction_sum(label, end_excl)
@@ -458,7 +441,7 @@ def test_anchor_parity_2026_09_03(db_session):
     anchor_excl = date(2026, 9, 4)
     conn = db_session.connection()
 
-    anchors = _anchor_dates(conn)
+    anchors = _anchor_dates(conn)  # keyed by account id (48-07)
     for name, anchor in anchors.items():
         # Floor, not exact equality (user decision 3): revised decision 1
         # lets a D-DEF-04 anchor move an account's FIRST anchor earlier than
@@ -468,25 +451,30 @@ def test_anchor_parity_2026_09_03(db_session):
     assert liquid_anchor is not None and liquid_anchor <= date(2026, 9, 3), liquid_anchor
 
     month_end = anchor_excl - timedelta(days=1)
+    from backend import scope
+
     live_by_account = dict(
-        conn.execute(text(_LIVE_BY_ACCOUNT_SQL), {"end_excl": anchor_excl}).all()
+        conn.execute(text(_LIVE_BY_ACCOUNT_SQL), scope.uid_params({"end_excl": anchor_excl})).all()
     )
-    recovered_by_label = dict(
-        conn.execute(
-            text(_RECOVERED_BY_LABEL_SQL), {"source": _SOURCE, "end_excl": anchor_excl}
-        ).all()
-    )
+    recovered_by_account, recovered_by_label = {}, {}
+    for account_id, label, total in conn.execute(
+        text(_RECOVERED_BY_LABEL_SQL), scope.uid_params({"source": _SOURCE, "end_excl": anchor_excl})
+    ).all():
+        if account_id is None:
+            recovered_by_label[label] = total
+        else:
+            recovered_by_account[account_id] = total
 
     reconstructed_cutoff_total = Decimal("0.00")
-    for label, live_value in live_by_account.items():
-        account_anchor = anchors.get(label)
+    for account_id, live_value in live_by_account.items():
+        account_anchor = anchors.get(account_id)
         gate_open = account_anchor is None or month_end < account_anchor
-        recovered_value = recovered_by_label.get(label, Decimal("0.00")) if gate_open else Decimal("0.00")
-        assert recovered_value == Decimal("0.00"), (label, recovered_value)
+        recovered_value = (
+            recovered_by_account.get(account_id, Decimal("0.00")) if gate_open else Decimal("0.00")
+        )
+        assert recovered_value == Decimal("0.00"), (account_id, recovered_value)
         reconstructed_cutoff_total += Decimal(str(live_value))
     for label, correction_value in recovered_by_label.items():
-        if label in live_by_account:
-            continue
         gate_open = liquid_anchor is None or month_end < liquid_anchor
         recovered_value = correction_value if gate_open else Decimal("0.00")
         assert recovered_value == Decimal("0.00"), (label, recovered_value)
@@ -651,10 +639,10 @@ def test_liquid_total_excludes_investements_label(db_session):
     ).scalar()
     today = date.today()
     months = (today.year - earliest_liquid_tx.year) * 12 + (today.month - earliest_liquid_tx.month) + 2
-    idr_names = {
-        r[0]
+    idr_ids = {
+        r[0]: r[1]
         for r in db_session.execute(
-            text("SELECT name FROM accounts WHERE type = 'liquid' AND currency = 'IDR'")
+            text("SELECT name, id FROM accounts WHERE type = 'liquid' AND currency = 'IDR'")
         ).all()
     }
 
@@ -670,9 +658,9 @@ def test_liquid_total_excludes_investements_label(db_session):
             continue
         assert "Investements" not in row["liquid_by_account"], row["liquid_by_account"]
         assert row["liquid_total"] == sum(row["liquid_by_account"].values()), row
-        for name in idr_names:
-            assert row["liquid_by_account"][name] == raw["by_account"][name], (row["month"], name)
-        if raw["by_account"].get("Investements", Decimal("0.00")) != Decimal("0.00"):
+        for name, account_id in idr_ids.items():
+            assert row["liquid_by_account"][name] == raw["by_account"][account_id], (row["month"], name)
+        if raw["by_label"].get("Investements", Decimal("0.00")) != Decimal("0.00"):
             non_zero_investements_seen = True
 
     assert non_zero_investements_seen, "guard is vacuous — no honest row had a non-zero raw Investements value"
@@ -1085,7 +1073,7 @@ def test_liquid_drift_estimate_is_none_without_any_anchor(monkeypatch, db_sessio
     import backend.reconstruction as reconstruction
 
     def fake_anchor_dates(conn):
-        return {"Account A": None, "Account B": None}
+        return {1: None, 2: None}
 
     monkeypatch.setattr(reconstruction, "_anchor_dates", fake_anchor_dates)
     assert reconstruction.liquid_drift_estimate(conn=db_session.connection()) is None

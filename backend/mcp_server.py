@@ -14,10 +14,13 @@ result — no adapter, no formatting. FastMCP logs tool arguments, so an
 argument-redacting filter is installed at import (D-22).
 """
 
+import functools
+import inspect
 import logging
 
 from fastmcp import FastMCP
 
+from backend import scope, users
 from backend.mcp_writes import NEXT_STEP, WRITE_TOOLS
 from backend.tools import PERIODS, READ_TOOL_NAMES, TOOLS
 
@@ -170,6 +173,22 @@ MCP_DESCRIPTIONS: dict[str, str] = {
 }
 
 
+def _as_admin(fn):
+    """Run a tool as the admin whatever ContextVar the FastMCP task inherited (D-19).
+    functools.wraps keeps the signature, so the tool schemas are unchanged; no admin fails closed."""
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            with scope.as_user(users.admin_user_id()):
+                return await fn(*args, **kwargs)
+    else:
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with scope.as_user(users.admin_user_id()):
+                return fn(*args, **kwargs)
+    return wrapper
+
+
 def build_mcp() -> FastMCP:
     """Build the FastMCP instance: 18 reads plus 4 curated writes.
 
@@ -181,7 +200,7 @@ def build_mcp() -> FastMCP:
     mcp = FastMCP("monai finance")
     for name in READ_TOOL_NAMES:
         fn = TOOLS[name]
-        mcp.tool(name=name, description=MCP_DESCRIPTIONS.get(name, fn.__doc__ or name))(fn)
+        mcp.tool(name=name, description=MCP_DESCRIPTIONS.get(name, fn.__doc__ or name))(_as_admin(fn))
     for name, fn in WRITE_TOOLS.items():
-        mcp.tool(name=name, description=MCP_DESCRIPTIONS[name])(fn)
+        mcp.tool(name=name, description=MCP_DESCRIPTIONS[name])(_as_admin(fn))
     return mcp

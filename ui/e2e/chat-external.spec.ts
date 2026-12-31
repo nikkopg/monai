@@ -112,6 +112,7 @@ type Boot = {
   detail?: () => DetailReply;
   decision?: { status: number; json: unknown };
   servers?: unknown[];
+  serversStatus?: number; // a non-admin gets 403 here (D-17)
 };
 
 /** Mocks every API a chat touches; returns the decision and PUT bodies the page sent. */
@@ -119,7 +120,8 @@ async function boot(page: Page, o: Boot = {}) {
   const seen = { decisions: [] as unknown[], puts: [] as unknown[] };
   await mockInbox(page, { list: [] });
   await page.route(/\/api\/threads$/, (r) => r.fulfill({ json: [] }));
-  await page.route(/\/api\/mcp-servers$/, (r) => r.fulfill({ json: o.servers ?? [server()] }));
+  await page.route(/\/api\/mcp-servers$/, (r) => 
+    o.serversStatus ? r.fulfill({ status: o.serversStatus, json: { detail: "Admin only" } }) : r.fulfill({ json: o.servers ?? [server()] }));
   await page.route(new RegExp(`/api/threads/${TID}$`), async (r) => {
     const d: DetailReply = o.detail ? o.detail() : { json: detail() };
     if (d.delay) await new Promise((res) => setTimeout(res, d.delay));
@@ -398,6 +400,13 @@ test.describe("Servers menu (EXT-03)", () => {
     await expect(page.getByTestId("servers-reason")).toHaveText(
       "This chat has a document, so external servers can't be used here. Start a new chat for those.",
     );
+  });
+
+  test("a 403 from /api/mcp-servers (non-admin) means no toggle (D-17)", async ({ page }) => {
+    await boot(page, { serversStatus: 403 });
+    await page.goto("/chat");
+    await expect(composer(page)).toBeVisible();
+    await expect(toggle(page)).toHaveCount(0);
   });
 
   test("no enabled server means no toggle", async ({ page }) => {

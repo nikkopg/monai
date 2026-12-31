@@ -1168,3 +1168,302 @@ def test_portfolio_summary_json_keeps_numbers_and_nulls():
     assert h["current_price"] is None
     assert h["quantity"] == 1.5
     assert out["asset_type_groups"][0]["total_value"] == 2.5
+
+
+# ---------------------------------------------------------------------------
+# Phase 52 Plan 03: POST /holdings in a foreign currency (D-14/D-15, B1)
+# ---------------------------------------------------------------------------
+
+_NO_RATE = "monai has no dollar exchange rate right now, so it can't work out the cost in rupiah. Try again later"
+
+
+def _stub_usd_rate(monkeypatch, rate):
+    """Every non-identity FX lookup answers `rate` (None = no rate); price refresh is off."""
+    import datetime as _dt
+    from decimal import Decimal
+    from backend import fx, prices as prices_mod
+
+    value = None if rate is None else Decimal(rate)
+    monkeypatch.setattr(fx, "get_rate", lambda base, quote, as_of, db: Decimal("1") if base == quote else value)
+    monkeypatch.setattr(fx, "spot_stale_ok", lambda currency, db: (value, _dt.date(2026, 1, 2), False))
+    monkeypatch.setattr(prices_mod, "refresh_all_prices", lambda *a, **k: {})
+
+
+def _post_holding(client, ticker, plat, **extra):
+    return client.post("/holdings", json={
+        "ticker": ticker, "platform_id": plat, "quantity": 10, "avg_cost": 5,
+        "currency": "USD", "asset_type": "other", **extra})
+
+
+def _holding_events(db, ticker):
+    from backend.models import PortfolioEvent
+    db.rollback()  # a fresh snapshot of what the route committed
+    return db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).all()
+
+
+def _write_counts(db) -> tuple:
+    db.rollback()
+    return tuple(db.execute(text(f"SELECT count(*) FROM {t}")).scalar_one()
+                 for t in ("holdings", "portfolio_events", "audit_log"))
+
+
+@pytest.mark.parametrize("currency", ["USD", "usd"])
+def test_add_dollar_holding_stores_rupiah_cost_from_an_opening_lot(authed, db_session, monkeypatch, currency):
+    from decimal import Decimal
+    from backend import fx
+    from backend.models import AuditLog, Holding
+    from backend.writes import apply_set_price
+
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        r = _post_holding(authed, t, plat, currency=currency, purchase_date="2025-03-04", coingecko_id="abc-coin")
+        assert r.status_code == 201, r.text
+        assert r.json()["avg_cost"] == 50000
+        assert r.json()["currency"] == "USD"
+
+        (lot,) = _holding_events(db_session, t)
+        assert (lot.event_type, lot.quantity, lot.price, lot.currency, lot.date) == (
+            "buy", Decimal("10"), Decimal("5"), "USD", fx._jakarta_today())
+        h = db_session.query(Holding).filter(Holding.ticker == t).one()
+        assert (h.asset_type, h.platform_id, str(h.purchase_date), h.coingecko_id) == (
+            "other", plat, "2025-03-04", "abc-coin")
+        audit = db_session.query(AuditLog).filter(
+            AuditLog.entity == "portfolio_event", AuditLog.entity_id == lot.id).one()
+        assert audit.after["source"] == "opening_lot_from_holding"
+
+        apply_set_price(db_session, t, 60000, source="manual")
+        db_session.commit()
+        row = _usd_view_row(authed.get("/investments/summary").json(), t)
+        assert Decimal(str(row["usd_avg_cost"])) == Decimal("5")
+        assert Decimal(str(row["unrealized_pnl"])) == Decimal(str(row["current_value"])) - Decimal("500000")
+    finally:
+        _cleanup_prices(db_session, t)
+        _cleanup_ticker(db_session, t)
+
+
+def test_add_rupiah_holding_writes_no_event(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, None)  # rupiah needs no rate
+    try:
+        r = _post_holding(authed, t, plat, currency="IDR", avg_cost=8000)
+        assert r.status_code == 201, r.text
+        assert r.json()["avg_cost"] == 8000
+        assert _holding_events(db_session, t) == []
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_add_holding_in_another_currency_is_refused(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    before = _write_counts(db_session)
+    try:
+        r = _post_holding(authed, t, plat, currency="EUR")
+        assert (r.status_code, r.json().get("detail")) == (422, "Holding currency must be one of IDR, USD")
+        assert _write_counts(db_session) == before
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_add_dollar_holding_without_a_rate_saves_nothing(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, None)
+    before = _write_counts(db_session)
+    try:
+        r = _post_holding(authed, t, plat)
+        assert (r.status_code, r.json().get("detail")) == (422, _NO_RATE)
+        assert _write_counts(db_session) == before
+        assert _post_holding(authed, t, plat, currency="IDR").status_code == 201
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+@pytest.mark.parametrize("extra,detail", [
+    ({"asset_type": "bond"}, "monai only supports rupiah bonds"),
+    ({"quantity": 0}, "Enter how much you hold. A dollar holding can't start at 0"),
+])
+def test_dollar_holding_that_gets_no_opening_lot_is_refused(authed, db_session, monkeypatch, extra, detail):
+    """Without a lot the dollar cost would be stored, and read, as rupiah."""
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    before = _write_counts(db_session)
+    try:
+        r = _post_holding(authed, t, plat, **extra)
+        assert (r.status_code, r.json().get("detail")) == (422, detail)
+        assert _write_counts(db_session) == before
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+@pytest.mark.parametrize("change", [{"quantity": 3}, {"avg_cost": 7}])
+def test_editing_a_dollar_holdings_numbers_points_to_its_buy(authed, db_session, monkeypatch, change):
+    """The next trade rebuilds both from the ledger, so a saved edit would be undone without a word."""
+    plat = _make_platform(db_session, "zz-52-usd-add")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        r = _post_holding(authed, t, plat)
+        assert r.status_code == 201, r.text
+        url, row = f"/holdings/{r.json()['id']}", _holding_rows(db_session, t)
+        refused = authed.put(url, json=change)
+        assert refused.status_code == 422
+        assert "Buy & Sell" in refused.json()["detail"]
+        assert _holding_rows(db_session, t) == row
+        # The dialog sends every field back; unchanged numbers must not block the others.
+        same = authed.put(url, json={"quantity": 10, "avg_cost": 50000, "coingecko_id": "abc-coin"})
+        assert same.status_code == 200, same.text
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_a_chat_edit_cannot_switch_a_holdings_currency(authed, db_session, monkeypatch):
+    """The card shows the new currency, but only the cost would be saved: 5 dollars as 5 rupiah."""
+    from backend.writes import apply_edit_holding
+
+    plat = _make_platform(db_session, "zz-52-usd-edit")
+    t = _random_ticker()
+    try:
+        r = _post_holding(authed, t, plat, currency="IDR", avg_cost=8000)
+        assert r.status_code == 201, r.text
+        row = _holding_rows(db_session, t)
+        with pytest.raises(ValueError, match="currency can't be changed"):
+            apply_edit_holding(db_session, r.json()["id"], {"avg_cost": "5", "currency": "USD"}, None)
+        assert _holding_rows(db_session, t) == row
+        apply_edit_holding(db_session, r.json()["id"], {"avg_cost": "9000", "currency": "IDR"}, None)
+        db_session.commit()
+        assert _holding_rows(db_session, t)[0][2] == 9000
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_an_empty_dollar_row_cannot_be_refilled_by_an_edit(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-usd-edit")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        hid = _leftover_row(authed, db_session, t, plat)
+        row = _holding_rows(db_session, t)
+        assert authed.put(f"/holdings/{hid}", json={"quantity": 3, "avg_cost": 7}).status_code == 422
+        assert _holding_rows(db_session, t) == row
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+@pytest.mark.parametrize("old,new", [("cash", "crypto"), ("other", "bond"), ("other", "cash")])
+def test_a_dollar_holding_does_not_become_or_stop_being_cash_or_a_bond(authed, db_session, monkeypatch, old, new):
+    """Those types keep and value their cost differently, so the stored figure would change meaning."""
+    plat = _make_platform(db_session, "zz-52-usd-edit")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        r = _post_holding(authed, t, plat, asset_type=old)
+        assert r.status_code == 201, r.text
+        refused = authed.put(f"/holdings/{r.json()['id']}", json={"asset_type": new})
+        assert refused.status_code == 422, refused.text
+        same = authed.put(f"/holdings/{r.json()['id']}", json={"asset_type": old})
+        assert same.status_code == 200, same.text
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+# ---------------------------------------------------------------------------
+# Phase 52 Plan 03: correcting a wrong entry (B3, D-31)
+# ---------------------------------------------------------------------------
+
+
+def _leftover_row(client, db, ticker, plat) -> int:
+    """A dollar holding whose opening buy was deleted: quantity 0, no events. Returns its id."""
+    r = _post_holding(client, ticker, plat)
+    assert r.status_code == 201, r.text
+    (lot,) = _holding_events(db, ticker)
+    assert client.delete(f"/portfolio-events/{lot.id}").status_code == 200
+    assert _holding_events(db, ticker) == []
+    return r.json()["id"]
+
+
+def _holding_rows(db, ticker) -> list[tuple]:
+    db.rollback()
+    return [tuple(r) for r in db.execute(text(
+        "SELECT id, quantity, avg_cost, currency, platform_id FROM holdings WHERE ticker = :t ORDER BY id"),
+        {"t": ticker})]
+
+
+@pytest.mark.parametrize("currency,cost", [("IDR", 8000), ("USD", 70000)])
+def test_leftover_empty_row_is_replaced_by_the_new_entry(authed, db_session, monkeypatch, currency, cost):
+    from decimal import Decimal
+    from backend.models import AuditLog
+
+    plat = _make_platform(db_session, "zz-52-leftover")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        old = _leftover_row(authed, db_session, t, plat)
+        assert _holding_rows(db_session, t)[0][1] == 0
+
+        r = _post_holding(authed, t, plat, currency=currency, quantity=3,
+                          avg_cost=8000 if currency == "IDR" else 7)
+        assert r.status_code == 201, r.text
+        new = r.json()["id"]
+        assert _holding_rows(db_session, t) == [(new, Decimal("3"), Decimal(cost), currency, plat)]
+        ops = {(a.entity_id, a.operation) for a in db_session.query(AuditLog).filter(
+            AuditLog.entity == "holding", AuditLog.entity_id.in_([old, new]))}
+        assert {(old, "delete"), (new, "add")} <= ops
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_leftover_row_survives_a_replacement_without_a_rate(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-leftover")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        _leftover_row(authed, db_session, t, plat)
+        before = _holding_rows(db_session, t), _write_counts(db_session)
+        _stub_usd_rate(monkeypatch, None)
+        assert _post_holding(authed, t, plat).status_code == 422
+        assert (_holding_rows(db_session, t), _write_counts(db_session)) == before
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+@pytest.mark.parametrize("quantity,with_event", [(2, False), (-2, False), (0, True), (2, True)])
+def test_a_row_with_quantity_or_events_is_never_replaced(authed, db_session, monkeypatch, quantity, with_event):
+    from decimal import Decimal
+    from backend.models import Holding
+
+    plat = _make_platform(db_session, "zz-52-leftover")
+    t = _random_ticker()
+    _stub_usd_rate(monkeypatch, "10000")
+    try:
+        db_session.add(Holding(ticker=t, quantity=Decimal(quantity), avg_cost=Decimal("100"),
+                               currency="IDR", platform_id=plat))
+        db_session.commit()
+        if with_event:
+            _add_event(db_session, t, "dividend", 1, 500, 1, plat)
+        before = _holding_rows(db_session, t), _write_counts(db_session)
+
+        r = _post_holding(authed, t, plat, currency="IDR")
+        assert (r.status_code, r.json().get("detail")) == (422, f"'{t}' already exists on that platform")
+        assert (_holding_rows(db_session, t), _write_counts(db_session)) == before
+    finally:
+        _cleanup_ticker(db_session, t)
+
+
+def test_renaming_onto_a_taken_ticker_is_refused(authed, db_session, monkeypatch):
+    plat = _make_platform(db_session, "zz-52-leftover")
+    taken, other = _random_ticker(), _random_ticker()
+    _stub_usd_rate(monkeypatch, None)
+    try:
+        assert _post_holding(authed, taken, plat, currency="IDR").status_code == 201
+        moved = _post_holding(authed, other, plat, currency="IDR").json()["id"]
+        r = authed.put(f"/holdings/{moved}", json={"ticker": taken})
+        assert (r.status_code, r.json().get("detail")) == (422, f"'{taken}' already exists on that platform")
+    finally:
+        _cleanup_ticker(db_session, taken)
+        _cleanup_ticker(db_session, other)

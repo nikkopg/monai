@@ -1,12 +1,13 @@
 "use client";
 
-import { Fragment, Suspense, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { tokens, input, btnDark, btnGhost } from "../styles";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import type { DiffRow } from "../components/ProposalDiff";
 import { hhmm } from "../lib/inbox";
+import { loadSetup, type Setup } from "../lib/setup";
 import { errorCopy } from "./errors";
 import type { ChatError } from "./errors";
 import MessageActions from "./MessageActions";
@@ -27,6 +28,7 @@ import { tooltipStyle } from "./MessageActions";
 import ThreadSidebar from "./ThreadSidebar";
 import ToolSteps from "./ToolSteps";
 import ExtApprovalCard from "./ExtApprovalCard";
+import SetupStrip, { promptCard } from "./SetupStrip";
 import { ExtFooter, ExtNotices } from "./ExtNotice";
 import ServersMenu, { type MenuServer } from "./ServersMenu";
 import {
@@ -83,6 +85,9 @@ type AsstItem = {
 };
 
 type Item = UserItem | AsstItem;
+
+// 52 D-20: the setup prompt's sentence can't be sent until the person adds to it.
+const UNFINISHED_HINT = "Add the amount and what it was for first.";
 
 // D-21: five static, synthetic example questions for an empty thread.
 const EXAMPLES = [
@@ -409,9 +414,19 @@ export default function ChatPage() {
 
 function ChatInner() {
   const router = useRouter();
-  const param = useSearchParams().get("thread");
+  const search = useSearchParams();
+  const param = search.get("thread");
   const paramRef = useRef(param);
   paramRef.current = param;
+  // Setup mode (52 D-19). ?setup=1 is read once: a new thread rewrites the URL.
+  const [fromWelcome] = useState(() => search.get("setup") === "1");
+  const [setup, setSetup] = useState<Setup | null | undefined>(undefined); // undefined: not answered yet
+  useEffect(() => {
+    void loadSetup().then(setSetup);
+  }, []);
+  const setupMode =
+    setup !== undefined && !setup?.done && (fromWelcome || (setup?.step === 3 && !setup.deferred));
+  const [prefill, setPrefill] = useState<string | null>(null);
 
   const [question, setQuestion] = useState("");
   // Context boundary + /compact, /clear state (38 D-23..D-26).
@@ -724,6 +739,8 @@ function ChatInner() {
         code:
           s === 409
             ? "conflict"
+            : s === 503 && out.busy // the run cap answers 503 + Retry-After (D-15)
+            ? "busy"
             : s === 401 || s === 403 || s === 503
             ? "unauthorized"
             : s === 502 || s === 504
@@ -907,7 +924,7 @@ function ChatInner() {
         void runSlash(cmd);
         return;
       }
-      if (att.anyUploading) return; // Ask is aria-disabled with the same reason
+      if (att.anyUploading || unfinished) return; // Ask is aria-disabled with the same reason
     }
     const q = (text ?? question).trim();
     // A turn during /compact or /clear would be clobbered by its refetch (WR-05).
@@ -1250,7 +1267,19 @@ function ChatInner() {
     el.setSelectionRange(el.value.length, el.value.length);
   }, [question]);
 
+  // A prompt only fills the box: the person reads it and presses Ask.
+  function fillComposer(text: string) {
+    focusComposerRef.current = true;
+    setQuestion(text);
+    // same text re-clicked: no state change, so focus directly too
+    composerRef.current?.focus();
+  }
+
   const waitUpload = att.anyUploading && !asking; // Ask is aria-disabled, not disabled (37)
+  const unfinished = setupMode && prefill !== null && question.trim() === prefill.trim();
+  // Never on Stop: a run in progress can always be stopped.
+  const askBlocked = waitUpload ? "Wait for the file to finish uploading." : !asking && unfinished ? UNFINISHED_HINT : null;
+  const shownNote = unfinished ? { text: UNFINISHED_HINT, error: false } : note;
   const last = messages[messages.length - 1];
   const orphan = last?.kind === "user" && !asking && !loading && !loadError;
   // The divider goes after the last persisted message at or before the boundary (D-24).
@@ -1273,6 +1302,22 @@ function ChatInner() {
   }
   function askAgain(index: number) {
     retryUser(messages[index - 1]);
+  }
+  // The strip's failure version (52 D-22): read from what the page already knows. Stop is not one.
+  const failed =
+    !asking && !loading && (loadError || orphan || (last?.kind === "assistant" && last.status === "error"));
+  // The strip changes height above the messages, which moves the page. Follow before the browser
+  // reports that move as the person scrolling up (a layout effect runs before any scroll event).
+  useLayoutEffect(() => {
+    if (setupMode && messages.length > 0 && followingRef.current) scrollToLatest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failed, messages]);
+  function retryFromStrip() {
+    if (loadError) {
+      if (param) void openThread(param);
+    } else if (orphan) retryUser(last);
+    else askAgain(messages.length - 1);
+    composerRef.current?.focus();
   }
 
   // Why Regenerate / Edit at user index `u` is unavailable (null = available).
@@ -1650,6 +1695,17 @@ function ChatInner() {
             </h1>
           </div>
 
+          {setupMode && (
+            <SetupStrip
+              failed={failed}
+              onRetry={retryFromStrip}
+              onFill={(text, isSentence) => {
+                if (isSentence) setPrefill(text);
+                fillComposer(text);
+              }}
+            />
+          )}
+
           {/* Conversation */}
           <div style={{ flex: 1 }}>
             {notFound && (
@@ -1682,7 +1738,8 @@ function ChatInner() {
               </span>
             )}
 
-            {!loading && !loadError && !asking && messages.length === 0 && (
+            {/* A2: one example has an amount in it, so none shows until setup mode is ruled out. */}
+            {setup !== undefined && !setupMode && !loading && !loadError && !asking && messages.length === 0 && (
               <div>
                 <p style={{ fontSize: "var(--fs-body, 14px)", color: tokens.color.muted3, margin: "0 0 12px", lineHeight: 1.5 }}>
                   Try one of these, or ask your own.
@@ -1701,23 +1758,8 @@ function ChatInner() {
                       key={ex.caption}
                       type="button"
                       data-testid="example-question"
-                      onClick={() => {
-                        focusComposerRef.current = true;
-                        setQuestion(ex.question);
-                        // same text re-clicked: no state change, so focus directly too
-                        composerRef.current?.focus();
-                      }}
-                      style={{
-                        background: tokens.color.card,
-                        border: `1px solid ${tokens.color.border2}`,
-                        borderRadius: tokens.radius.md,
-                        padding: 16,
-                        minHeight: 44,
-                        textAlign: "left",
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                        color: tokens.color.ink,
-                      }}
+                      onClick={() => fillComposer(ex.question)}
+                      style={promptCard}
                     >
                       <div style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted3, lineHeight: 1.5 }}>
                         {ex.caption}
@@ -1918,19 +1960,18 @@ function ChatInner() {
                 </button>
               </div>
             )}
-            {(slash || note) && (
+            {(slash || shownNote) && (
               <div
                 role="status"
                 data-testid="composer-note"
                 style={{
-                  position: "absolute",
-                  bottom: "calc(100% + 4px)",
-                  left: 0,
+                  // The setup hint lasts as long as the sentence, so it takes its own line.
+                  ...(!unfinished && { position: "absolute", bottom: "calc(100% + 4px)", left: 0 }),
                   fontSize: "var(--fs-xs, 13px)",
-                  color: !slash && note?.error ? tokens.color.terracottaText : tokens.color.muted3,
+                  color: !slash && shownNote?.error ? tokens.color.terracottaText : tokens.color.muted3,
                 }}
               >
-                {slash ? (slash === "compacting" ? "Compacting…" : "Clearing…") : note?.text}
+                {slash ? (slash === "compacting" ? "Compacting…" : "Clearing…") : shownNote?.text}
               </div>
             )}
             <ServersMenu
@@ -1997,7 +2038,7 @@ function ChatInner() {
             <span className="action-wrap" style={{ position: "relative", display: "flex" }}>
             <button
               type="button"
-              {...(waitUpload ? { "aria-disabled": true as const, "aria-describedby": "ask-wait" } : {})}
+              {...(askBlocked ? { "aria-disabled": true as const, "aria-describedby": "ask-wait" } : {})}
               style={{
                 background: asking ? tokens.color.sidebar : tokens.color.ink,
                 color: asking ? tokens.color.ink : tokens.color.inkText,
@@ -2006,8 +2047,8 @@ function ChatInner() {
                 padding: "0 24px",
                 fontSize: 15,
                 fontWeight: 600,
-                cursor: stopping || (loading && !asking) || slash || waitUpload ? "not-allowed" : "pointer",
-                opacity: stopping || (loading && !asking) || slash || waitUpload ? 0.5 : 1,
+                cursor: stopping || (loading && !asking) || slash || askBlocked ? "not-allowed" : "pointer",
+                opacity: stopping || (loading && !asking) || slash || askBlocked ? 0.5 : 1,
               }}
               onClick={asking ? stop : () => void sendQuestion()}
               disabled={stopping || (loading && !asking) || slash !== null}
@@ -2022,9 +2063,9 @@ function ChatInner() {
                 "Ask"
               )}
             </button>
-            {waitUpload && (
+            {askBlocked && (
               <span role="tooltip" id="ask-wait" className="action-tooltip" style={{ ...tooltipStyle, left: "auto", right: 0 }}>
-                Wait for the file to finish uploading.
+                {askBlocked}
               </span>
             )}
             </span>

@@ -274,7 +274,7 @@ def seeded():
         with engine.begin() as c:
             def acct(name, typ):
                 return c.execute(text(
-                    "INSERT INTO accounts (name, type, currency) VALUES (:n, :t, 'IDR') RETURNING id"),
+                    "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, :t, 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                     {"n": name, "t": typ}).scalar()
 
             def cat(name, system):
@@ -288,8 +288,8 @@ def seeded():
             ids["cat"] = cat(f"ZZRec {tag} Cat", False)
             ids["sys"] = cat(f"ZZRec {tag} Sys", True)
             ids["plat"] = c.execute(text(
-                "INSERT INTO platforms (name, kind) VALUES (:n, 'test') "
-                "ON CONFLICT (name) DO UPDATE SET kind = 'test' RETURNING id"), {"n": plat}).scalar()
+                "INSERT INTO platforms (name, kind, owner_user_id) VALUES (:n, 'test', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
+                "ON CONFLICT (owner_user_id, name) DO UPDATE SET kind = 'test' RETURNING id"), {"n": plat}).scalar()
 
             def series(name, *, account, category, transfer=False, link=False):
                 merchant = f"ZZRec {tag} {name}"

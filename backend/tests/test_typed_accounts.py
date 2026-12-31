@@ -117,8 +117,8 @@ def test_type_check_and_default():
             with pytest.raises(IntegrityError):
                 conn.execute(
                     text(
-                        "INSERT INTO accounts (name, type, currency) "
-                        "VALUES (:n, 'bogus', 'IDR')"
+                        "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                        "VALUES (:n, 'bogus', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"
                     ),
                     {"n": "zz-typed-accounts-check-test"},
                 )
@@ -129,7 +129,7 @@ def test_type_check_and_default():
         trans = conn.begin()
         try:
             conn.execute(
-                text("INSERT INTO accounts (name, currency) VALUES (:n, 'IDR')"),
+                text("INSERT INTO accounts (name, currency, owner_user_id) VALUES (:n, 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"),
                 {"n": "zz-typed-accounts-default-test"},
             )
             result = conn.execute(

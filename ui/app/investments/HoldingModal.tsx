@@ -9,6 +9,7 @@ import { fmtAmount } from "../lib/money";
 import type { PlatformOption } from "./page";
 import { assetLabel } from "../overview/holdings";
 import BondFields from "./BondFields";
+import { accountOption, fundingHint, isSharedAccount } from "../lib/share";
 import { EMPTY_TERMS, termsBody, termsValid, type BondTermsInput } from "../lib/bond";
 
 // ---------------------------------------------------------------------------
@@ -98,6 +99,8 @@ type Account = {
   name: string;
   type: string | null;
   currency: string | null;
+  is_owner?: boolean;
+  member_usernames?: string[];
 };
 
 const ASSET_TYPES = ["crypto", "idx_stock", "mutual_fund", "bond", "other"] as const;
@@ -182,6 +185,12 @@ export default function HoldingModal({
   const fundingOptions = bondMode
     ? liquidAccounts.filter((a) => (a.currency ?? "IDR") === "IDR")
     : liquidAccounts;
+  // A shared account reads "Name (shared)"; the helper under the select starts
+  // "Other people on this account will see ...". Both wordings live in lib/share.ts.
+  const sharedHint =
+    !isDividend && isSharedAccount(liquidAccounts.find((a) => a.name === fundingAccount))
+      ? fundingHint(eventType)
+      : "";
   const fundingId = liquidAccounts.find((a) => a.name === fundingAccount)?.id;
   const terms: BondTermsInput = couponTouched
     ? bondTerms
@@ -592,10 +601,14 @@ export default function HoldingModal({
                 </option>
                 {fundingOptions.map((a) => (
                   <option key={a.id} value={a.name}>
-                    {a.name}
+                    {accountOption(a)}
                   </option>
                 ))}
               </select>
+              {/* Always mounted so a screen reader announces the hint when a shared account is picked. */}
+              <p aria-live="polite" style={{ fontSize: "var(--fs-xs, 12px)", lineHeight: 1.5, color: tokens.color.muted3, margin: sharedHint ? "4px 0 0" : 0 }}>
+                {sharedHint}
+              </p>
               {isDividend && (
                 <p style={{ ...label, fontSize: "var(--fs-xs, 11px)", marginTop: 4, color: tokens.color.muted3 }}>
                   Dividends aren&apos;t funded from an account.

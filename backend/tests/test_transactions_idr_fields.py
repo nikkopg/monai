@@ -53,7 +53,7 @@ def _account(currency: str) -> int:
     s = SessionLocal()
     try:
         acc = s.execute(text(
-            "INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"),
+            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
             {"n": f"ZZ44 {currency.lower()} fields", "c": currency}).scalar()
         s.commit()
         return acc

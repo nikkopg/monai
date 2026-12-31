@@ -95,6 +95,22 @@ export default function InboxPage() {
     };
   }, []);
 
+  // The viewer's username, so attribution can say "you". Empty until it answers and on any failure,
+  // so a card never says "you" on a guess.
+  const [me, setMe] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((u) => {
+        if (!cancelled && typeof u?.username === "string") setMe(u.username);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const poll = useVisiblePoll<InboxProposal[]>({
     url: "/api/proposals?status=pending",
     intervalMs: 10_000,
@@ -205,8 +221,8 @@ export default function InboxPage() {
       touchedRef.current.set(id, performance.now());
     }
   };
-  const onSettle = (id: string, phase: CardPhase) =>
-    patch(id, (h) => ({ ...h, phase, settledAt: Date.now() }));
+  const onSettle = (id: string, phase: CardPhase, decidedBy?: string) =>
+    patch(id, (h) => ({ ...h, phase, settledAt: Date.now(), decidedBy }));
   const onRows = (id: string, rows: ProposalRow[]) =>
     patch(id, (h) => ({ ...h, proposal: { ...h.proposal, payload: { ...h.proposal.payload, rows } } }));
 
@@ -285,6 +301,7 @@ export default function InboxPage() {
               announce={announce}
               categories={categories}
               accounts={accounts}
+              me={me}
             />
           </li>
         ))}

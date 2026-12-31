@@ -27,7 +27,7 @@ import anyio
 from llama_index.core.llms import ChatMessage, MessageRole
 from sqlalchemy import delete, func, or_, select, text, update
 
-from backend import agent_loop, chat_tools, config, ext_calls, mcp_client, query, tools
+from backend import agent_loop, chat_tools, config, ext_calls, mcp_client, query, scope, tools, users
 from backend.chat_history import _pairs, _provenance, _stamp, plan_history
 from backend.db import get_session_sync
 from backend.attachments import purge_expired
@@ -74,7 +74,7 @@ def _replace_branch(db, thread_id: uuid.UUID, question: str, replace_from: uuid.
     target = db.get(Message, replace_from)
     if target is None or target.thread_id != thread_id or target.role != "user":
         raise ValueError("Message not found in this thread")  # explicit, never an FK error
-    t = db.get(Thread, thread_id)
+    t = scope.require_thread(db, thread_id)
     if target.seq <= (t.summary_upto_seq or 0):
         # The summary may describe turns about to be deleted, so drop it. The boundary
         # moves to just before the target: hidden messages stay hidden and nothing
@@ -129,13 +129,15 @@ def _begin_turn(
         if new:
             db.add(Thread(id=thread_id, title=title_from(question)))
             db.flush()
-            for sid in dict.fromkeys(mcp_server_ids):
+            # external MCP is the admin's alone (D-17): a member's selection is dropped
+            for sid in (dict.fromkeys(mcp_server_ids) if users.is_admin(scope.current_user_id()) else ()):
                 if db.get(McpServer, sid) is None:  # explicit: an FK error would be a 500
                     raise ValueError("Unknown MCP server.")
                 db.add(ThreadMcpServer(thread_id=thread_id, server_id=sid))
         else:
-            t = db.get(Thread, thread_id)
-            if t is None:
+            try:
+                t = scope.require_thread(db, thread_id)  # before any history read (D-17a)
+            except scope.NotFound:
                 raise LookupError("Thread not found")  # never an FK IntegrityError
             if not t.title:  # an upload created the thread untitled (Phase 39 D-03)
                 t.title = title_from(question)
@@ -185,7 +187,7 @@ def _begin_turn(
             ).mappings()
         ]
         db.commit()
-        t = db.get(Thread, thread_id)
+        t = scope.require_thread(db, thread_id)
         return user.id, seq, prior, t.summary, t.summary_upto_seq or 0, atts
 
 
@@ -195,8 +197,8 @@ async def start_turn(
 ) -> query.Run | None:
     """Start a persisted turn; None when the thread already has a run (D-05).
 
-    The run guard goes first (409). Raises LookupError for an unknown thread
-    id, ValueError for a bad `replace_from` (needs thread_id; must be a user
+    Ownership goes first, then the run guard (409). Raises LookupError for an unknown
+    or another user's thread id, ValueError for a bad `replace_from` (needs thread_id; must be a user
     message of that thread), for `attachment_ids` without a thread or not on it,
     and ReplaceConflict when a change was applied.
     `mcp_server_ids` pick the external servers of a new thread; after that the
@@ -209,6 +211,8 @@ async def start_turn(
         raise ValueError("replace_from needs thread_id")
     if attachment_ids and thread_id is None:
         raise ValueError("attachment_ids need a thread_id.")
+    if thread_id is not None and not await asyncio.to_thread(visible_thread, thread_id):
+        raise LookupError("Thread not found")  # before start_run: a foreign id never reads 409 (D-17a)
     tid = thread_id or uuid.uuid4()
     run = query.start_run(str(tid))
     if run is None:
@@ -368,7 +372,9 @@ async def _pump(
     session = None
     try:
         # A thread holding an attachment never gets external tools (39 D-16, D-12).
-        if run.thread_id is not None and not attachment_thread:
+        # and only an admin's run ever attaches them, decided per run (D-17).
+        if (run.thread_id is not None and not attachment_thread
+                and await asyncio.to_thread(users.is_admin, run.user_id)):
             try:
                 session = await mcp_client.ExtSession.open(run.thread_id)
             except Exception as e:  # the turn still answers, with the built-in tools
@@ -452,8 +458,9 @@ def thread_busy(key: str) -> bool:
 def _load_for_compaction(thread_id: uuid.UUID):
     """(summary, upto, messages as dicts in seq order, {proposal_id: (operation, status)}), or None."""
     with get_session_sync() as db:
-        t = db.get(Thread, thread_id)
-        if t is None:
+        try:
+            t = scope.require_thread(db, thread_id)
+        except scope.NotFound:
             return None
         msgs = [
             {"id": m.id, "seq": m.seq, "role": m.role, "content": m.content,
@@ -606,9 +613,9 @@ def clear_thread(thread_id: uuid.UUID) -> dict | None:
             text(
                 "UPDATE threads SET summary = NULL, summary_upto_seq = "
                 "COALESCE((SELECT max(seq) FROM messages WHERE thread_id = :t), 0) "
-                "WHERE id = :t RETURNING summary_upto_seq"
+                "WHERE id = :t AND user_id = :uid RETURNING summary_upto_seq"
             ),
-            {"t": thread_id},
+            scope.uid_params({"t": thread_id}),
         ).first()
         db.commit()
         return None if row is None else {"summary_upto_seq": row[0], "has_summary": False}
@@ -623,8 +630,21 @@ def _thread_row(t: Thread) -> dict:
     return {"id": t.id, "title": t.title, "updated_at": t.updated_at}
 
 
+def visible_thread(thread_id: uuid.UUID) -> bool:
+    """True when the thread exists and belongs to the acting user; a foreign id reads as missing (D-17a)."""
+    with get_session_sync() as db:
+        try:
+            scope.require_thread(db, thread_id)
+        except scope.NotFound:
+            return False
+        return True
+
+
 def list_threads(db, limit: int = 200) -> list[dict]:
-    rows = db.execute(select(Thread).order_by(Thread.updated_at.desc()).limit(limit)).scalars()
+    rows = db.execute(
+        select(Thread).where(Thread.user_id == scope.current_user_id())
+        .order_by(Thread.updated_at.desc()).limit(limit)
+    ).scalars()
     return [_thread_row(t) for t in rows]
 
 
@@ -635,11 +655,12 @@ def thread_detail(db, thread_id: uuid.UUID) -> dict | None:
     `code`, which must never leave the server here (T-02-07). Also lists the
     thread's attachments (never raw, text or rows) after the lazy purge (D-07).
     """
+    try:
+        t = scope.require_thread(db, thread_id)  # before any message, proposal or attachment read
+    except scope.NotFound:
+        return None
     expire_stale(db)  # lazy expiry so a stale pending card reads expired
     purge_expired(db)
-    t = db.get(Thread, thread_id)
-    if t is None:
-        return None
     active = query._ACTIVE.get(str(thread_id))
     ext_calls.sweep_thread(db, thread_id, active.id if active else None)  # A-08
     msgs = list(
@@ -717,8 +738,9 @@ def rename_thread(db, thread_id: uuid.UUID, title: str) -> dict | None:
     title = title.strip()
     if not 1 <= len(title) <= 200:
         raise ValueError("Title must be 1-200 characters")
-    t = db.get(Thread, thread_id)
-    if t is None:
+    try:
+        t = scope.require_thread(db, thread_id)
+    except scope.NotFound:
         return None
     t.title = title  # no updated_at bump: only persisted messages do (D-13)
     db.commit()
@@ -728,8 +750,9 @@ def rename_thread(db, thread_id: uuid.UUID, title: str) -> dict | None:
 def delete_thread(db, thread_id: uuid.UUID) -> bool:
     """Messages cascade in the DB; proposals keep their rows (message_id NULL).
     The 'run active' 409 check stays in the route."""
-    t = db.get(Thread, thread_id)
-    if t is None:
+    try:
+        t = scope.require_thread(db, thread_id)
+    except scope.NotFound:
         return False
     db.delete(t)
     db.commit()

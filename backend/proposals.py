@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from backend.scope import CURRENT_USER_ID
+
 TTL: dict[str, timedelta] = {
     "chat": timedelta(minutes=15),
     "mcp": timedelta(hours=48),
@@ -38,7 +40,9 @@ def ttl_for(channel: str) -> timedelta:
 
 
 def transition(proposal, new_status: str) -> None:
-    """Move a pending proposal to confirmed, rejected, expired or superseded. Caller commits."""
+    """Move a pending proposal to confirmed, rejected, expired or superseded. Caller commits.
+
+    A confirm or reject records the deciding user; expiry and supersede are system moves (D-10a)."""
     if new_status not in _TARGETS:
         raise ValueError(f"Invalid proposal status {new_status!r}")
     if proposal.status != "pending":
@@ -48,6 +52,8 @@ def transition(proposal, new_status: str) -> None:
     proposal.status = new_status
     if new_status == "confirmed":
         proposal.confirmed_at = now
+    if new_status in ("confirmed", "rejected"):
+        proposal.decided_by_user_id = CURRENT_USER_ID.get()
 
 
 def expire_stale(db: Session) -> None:
