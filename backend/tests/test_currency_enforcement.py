@@ -319,7 +319,7 @@ def test_apply_add_transfer_usd_leg_on_idr_account_refused(wdb):
     assert _one(wdb, "SELECT COUNT(*) FROM transactions WHERE account_id IN (:a, :b)", a=a_id, b=b_id)[0] == 0
 
 
-def test_edit_transaction_cannot_reach_account_or_currency(wdb):
+def test_edit_transaction_ignores_account_id_and_currency(wdb):
     from backend.writes import apply_edit_transaction
 
     tag = secrets.token_hex(4)
@@ -328,7 +328,7 @@ def test_edit_transaction_cannot_reach_account_or_currency(wdb):
     tx_id = _tx(wdb, date(2024, 3, 10), "-12.50", "IDR", a_id)
     wdb.commit()
     try:
-        tx = apply_edit_transaction(wdb, tx_id, {"account": f"ZZ42 edit b {tag}", "account_id": b_id, "currency": "USD", "notes": "zz"}, None)
+        tx = apply_edit_transaction(wdb, tx_id, {"account_id": b_id, "currency": "USD", "notes": "zz"}, None)
         wdb.flush()
         assert (tx.notes, tx.account_id, tx.currency) == ("zz", a_id, "IDR")
     finally:

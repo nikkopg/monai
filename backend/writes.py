@@ -229,10 +229,21 @@ def _refuse_locked_leg(db: Session, tx: Transaction) -> None:
         raise ValueError(TRADE_LOCKED)
 
 
+def _stored_date(db: Session, value: str) -> datetime:
+    """An ISO date as the timestamp column stores it: Postgres turns an offset into its session's
+    local time, exactly as it does on insert, so two spellings of one instant come out equal."""
+    return db.execute(text("SELECT CAST(:d AS timestamp)"), {"d": datetime.fromisoformat(value)}).scalar_one()
+
+
 def apply_edit_transaction(
     db: Session, tx_id: int, after: dict, before: dict | None, allow_paired: bool = False
 ) -> Transaction:
     """Partial-update an existing transaction. None fields in `after` are left unchanged.
+
+    `date` and `account` (a name, never created here) count only when they differ from the row; a
+    trade's cash leg refuses both. A date equal to `before`'s is not a change, so a proposal, whose
+    `after` repeats every field, can't undo a newer date. The audit row's `after` holds only what was
+    applied.
 
     Coupon link (261117-rw1): a new amount on a coupon's income leg also sets its dividend
     event to quantity 1 x that amount (refused when not above 0). Funded buy/sell legs are left alone.
@@ -251,6 +262,27 @@ def apply_edit_transaction(
         ).one_or_none()
         if coupon_ev is not None and Decimal(str(after["amount"])) <= 0:
             raise ValueError("a coupon amount must be above 0; nothing was saved")
+    # Every refusal comes before the first change: bulk callers skip a refused row and still commit.
+    applied: dict = {}
+    if after.get("date") is not None:
+        new_date = _stored_date(db, after["date"])
+        old_date = (before or {}).get("date")
+        if new_date != tx.date and not (old_date and new_date == _stored_date(db, old_date)):
+            applied["date"] = new_date.isoformat()
+    name = after.get("account")
+    moving = name is not None and name != tx.account.name
+    if (applied or moving) and db.query(PortfolioEvent.id).filter(PortfolioEvent.transaction_id == tx_id).first():
+        raise ValueError(TRADE_LOCKED)
+    if moving:
+        acc = scope.resolve_writable_account(db, name)
+        if acc is None:
+            raise ValueError(f"No account is called '{name}'; nothing was saved")
+        if acc.currency != tx.currency:
+            raise ValueError(f"Account '{name}' is in {acc.currency}; this row is in {tx.currency}")
+        tx.account_id = acc.id
+        applied.update(account=name, account_id=acc.id)
+    if "date" in applied:
+        tx.date = new_date
     if after.get("category") is not None:
         tx.category = after["category"]
         tx.category_id = resolve_category_id(db, after["category"])  # D-08 dual-write, re-resolve on change
@@ -260,8 +292,9 @@ def apply_edit_transaction(
         tx.amount = Decimal(str(after["amount"]))  # LOAD-BEARING: str() before Decimal() avoids float artifacts
     if after.get("notes") is not None:
         tx.notes = after["notes"]
+    applied.update({k: after[k] for k in ("category", "merchant", "amount", "notes") if after.get(k) is not None})
     db.add(AuditLog(entity="transaction", entity_id=tx_id, operation="edit",
-                    before=before, after=after))
+                    before=before, after=applied))
     if coupon_ev is not None:
         ev_before = _portfolio_event_snapshot(coupon_ev)
         coupon_ev.quantity, coupon_ev.price = Decimal("1"), tx.amount
