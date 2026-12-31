@@ -17,6 +17,8 @@ import pytest
 
 from sqlalchemy import text
 
+from backend.tests.account_helpers import _make_account
+
 
 # ---------------------------------------------------------------------------
 # Seed-row helpers (mirrors test_write_tools.py _make_transaction/_make_account)
@@ -38,20 +40,6 @@ def _make_transaction(db, *, date=None, amount=-50000, account_id=None, is_trans
     db.commit()
     db.refresh(tx)
     return tx.id
-
-
-def _make_account(db, name: str = "Test Account CFS") -> int:
-    from backend.models import Account
-    # Clean up leftover from a prior run
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type="liquid", currency="IDR")
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 def _months_back(today: datetime.date, i: int) -> datetime.date:

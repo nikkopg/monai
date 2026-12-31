@@ -22,7 +22,7 @@ from sqlalchemy import text
 from backend import mcp_writes
 from backend.mcp_writes import TxnRow
 from backend.tests.test_mcp import _mcp_session, _sse_json, _tools_call, _tools_list
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
 
 D = datetime.date(2026, 1, 10)
 

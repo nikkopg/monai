@@ -9,6 +9,7 @@ Provides:
   approver_key — sets MONAI_APPROVER_KEY for approve/reject tests; differs from api_key
   authed       — opt-in: client + api_key, with the MONAI_API_KEY header set for one test
   user_session — opt-in: a live session for the admin; yields the X-Monai-Session header dict
+  signed_in    — opt-in: the client sends the user_session header for one test
 
 Import-time note:
   backend.auth reads _CONFIGURED_KEY (from the MONAI_API_KEY env var, default
@@ -259,6 +260,14 @@ def user_session():
     yield {"X-Monai-Session": raw}
     with _app_engine.begin() as conn:
         conn.execute(text("DELETE FROM sessions WHERE token_hash = :h"), {"h": users.token_hash(raw)})
+
+
+@pytest.fixture()
+def signed_in(client, user_session):
+    """Opt-in: `client` sends the admin's session header for this one test (Phase 50 D-06)."""
+    client.headers.update(user_session)
+    yield
+    client.headers.pop("X-Monai-Session", None)
 
 
 _TEST_APPROVER_KEY = "test-approver-key-fixture"

@@ -12,7 +12,7 @@ from backend.tools import READ_TOOL_NAMES
 from backend.db import SessionLocal
 from backend.models import Account, Attachment, Message, Thread
 from backend.tests.chat_stubs import StubLLM, _collect, _install_stub_workflow, _payloads, _of_type, purge_seeded
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
 
 SECRET = "ZZ39 SECRET BODY LINE that must never reach the prompt"
 ROWS = [

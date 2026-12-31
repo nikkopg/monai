@@ -18,30 +18,14 @@ import pytest
 
 from sqlalchemy import bindparam, text
 
+from backend.tests.account_helpers import (  # noqa: F401  (_holder_account is an autouse fixture)
+    _cleanup_account, _cleanup_ticker, _holder_account, _holder_id, _make_account, _make_platform,
+)
+
 
 # ---------------------------------------------------------------------------
 # Seed-row helpers
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module", autouse=True)
-def _holder_account():
-    """An account the admin owns, for the records these tests seed: a record belongs to a visible
-    account (49-03), so one with no account is not found. Removed with its records after the module."""
-    from backend.db import engine
-
-    with engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES "
-            "('zz49 holder', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
-    yield
-    with engine.begin() as c:
-        c.execute(text("DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE name = 'zz49 holder')"))
-        c.execute(text("DELETE FROM accounts WHERE name = 'zz49 holder'"))
-
-
-def _holder_id(db) -> int:
-    return db.execute(text("SELECT id FROM accounts WHERE name = 'zz49 holder'")).scalar_one()
-
 
 def _make_transaction(db) -> int:
     """Insert a minimal transaction row; return its id."""
@@ -59,20 +43,6 @@ def _make_transaction(db) -> int:
     db.commit()
     db.refresh(tx)
     return tx.id
-
-
-def _make_account(db, name: str = "Test Account WTT") -> int:
-    from backend.models import Account
-    # Clean up leftover from a prior run
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type="liquid", currency="IDR")
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 def _make_holding(db) -> int:
@@ -363,19 +333,6 @@ def test_propose_merge_category_creates_proposal(db_session):
 # ---------------------------------------------------------------------------
 
 
-def _make_platform(db, name: str = "Test Platform WTT", kind: str | None = "brokerage") -> int:
-    from backend.models import Platform
-    existing = db.query(Platform).filter(Platform.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    plat = Platform(name=name, kind=kind)
-    db.add(plat)
-    db.commit()
-    db.refresh(plat)
-    return plat.id
-
-
 def test_apply_add_platform_creates_row_and_audit(db_session):
     """apply_add_platform inserts a platforms row and writes exactly one
     AuditLog(entity="platform", operation="add", before=None).
@@ -570,26 +527,6 @@ def _cleanup_fx_usd_idr(db, *iso_dates: str) -> None:
         ).bindparams(bindparam("dates", expanding=True)),
         {"dates": list(iso_dates)},
     )
-    db.commit()
-
-
-def _cleanup_ticker(db, ticker: str) -> None:
-    """Remove any holding/events/price_cache/audit rows for a ticker."""
-    from backend.models import Holding, PortfolioEvent, PriceCache, AuditLog
-
-    hids = [h.id for h in db.query(Holding).filter(Holding.ticker == ticker).all()]
-    if hids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "holding", AuditLog.entity_id.in_(hids)
-        ).delete(synchronize_session=False)
-    eids = [e.id for e in db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).all()]
-    if eids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "portfolio_event", AuditLog.entity_id.in_(eids)
-        ).delete(synchronize_session=False)
-    db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).delete(synchronize_session=False)
-    db.query(Holding).filter(Holding.ticker == ticker).delete(synchronize_session=False)
-    db.query(PriceCache).filter(PriceCache.ticker == ticker).delete(synchronize_session=False)
     db.commit()
 
 
@@ -1464,25 +1401,6 @@ def test_apply_add_holding_cash_and_gold_pass_through(db_session):
 # to fail RED (ImportError/AttributeError/TypeError/DID-NOT-RAISE) until
 # plans 13-03/04/05 implement it to GREEN. Do not implement writes.py here.
 # ---------------------------------------------------------------------------
-
-
-def _cleanup_account(db, name: str) -> None:
-    """Remove an account and every dependent transaction/audit-log row
-    (mirrors `_cleanup_ticker`'s shape for the account side, T-13-08)."""
-    from backend.models import Account, Transaction, AuditLog
-
-    acc = db.query(Account).filter(Account.name == name).first()
-    if acc is None:
-        return
-    tx_ids = [t.id for t in db.query(Transaction).filter(Transaction.account_id == acc.id).all()]
-    if tx_ids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "transaction", AuditLog.entity_id.in_(tx_ids)
-        ).delete(synchronize_session=False)
-        db.query(Transaction).filter(Transaction.id.in_(tx_ids)).delete(synchronize_session=False)
-    db.query(AuditLog).filter(AuditLog.entity == "account", AuditLog.entity_id == acc.id).delete()
-    db.delete(acc)
-    db.commit()
 
 
 def test_apply_add_transfer_pairs_both_legs(db_session):

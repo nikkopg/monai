@@ -12,15 +12,10 @@ from sqlalchemy import text
 
 from backend.bonds import coupon_amounts, pay_dates
 
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
+
 D = Decimal
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
 
 
 @pytest.mark.parametrize(

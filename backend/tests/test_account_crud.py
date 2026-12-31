@@ -20,18 +20,11 @@ import pytest
 
 from sqlalchemy import text
 
+from backend.tests.account_helpers import _make_account
+
 
 def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
-
-
-def _make_account(db, name: str, currency: str = "IDR") -> int:
-    from backend.models import Account
-    acc = Account(name=name, type="liquid", currency=currency)
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 def _make_transaction(db, account_id: int, *, currency="IDR", amount=-50000, category="Food", is_transfer=False) -> int:

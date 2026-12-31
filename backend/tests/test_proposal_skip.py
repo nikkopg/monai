@@ -11,17 +11,12 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
+
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 SKIP_ALL_MSG = "Every row is skipped — reject this proposal instead"
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
 
 
 @pytest.fixture()

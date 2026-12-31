@@ -12,13 +12,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 _PAYLOAD = {"operation": "add_transaction", "rows": []}
