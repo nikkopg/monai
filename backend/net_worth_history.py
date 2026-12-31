@@ -12,7 +12,7 @@ composes the two sibling engines.
 
 from backend.db import SessionLocal
 from backend.investment_reconstruction import monthly_investment_series
-from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series
+from backend.reconstruction import monthly_liquid_series
 
 # Composition-owned -- deliberately does NOT re-enumerate GAP_REASONS or
 # INVESTMENT_GAP_REASONS (that would be three places to keep in sync). Each
@@ -70,12 +70,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
     `months` outside 1-600 raises `ValueError` before any DB work. 600
     months is 50 years -- comfortably past this project's data floor -- and
     bounds the `generate_series` both sibling engines run.
-
-    23.1 D-06: the envelope also carries `liquid_drift_estimate`, the
-    computed anchor-day residual `backend.reconstruction.liquid_drift_estimate`
-    returns (or `None` when no liquid account has an anchor). It is computed fresh on every
-    call, on the same session as both halves, and reported ONCE at envelope
-    level -- never spread across rows, never persisted, never fabricated.
 
     Never commits its own session and never rolls back a caller-supplied
     one -- the transaction boundary belongs to the caller, same convention
@@ -165,7 +159,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
             "rows": rows,
             "honest_months": honest_months,
             "gap_summary": gap_counts,
-            "liquid_drift_estimate": liquid_drift_estimate(conn=db.connection()),
         }
     finally:
         if owns_db:

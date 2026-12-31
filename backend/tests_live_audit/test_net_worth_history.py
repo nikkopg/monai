@@ -112,14 +112,13 @@ def _months_back_to_ledger_start(db_session) -> int:
 
 
 def test_envelope_mirrors_both_sibling_engines(db_session):
-    """The composed envelope's five keys (23.1 D-06 adds
-    `liquid_drift_estimate`), the composition's own tool name (never either
+    """The composed envelope's keys, the composition's own tool name (never either
     engine's), and the zip-safety proof: the composed month vocabulary is
     set-equal to both sibling engines' month vocabularies for the same
     `months` argument."""
     from backend.investment_reconstruction import monthly_investment_series
     from backend.net_worth_history import monthly_net_worth_series
-    from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series
+    from backend.reconstruction import monthly_liquid_series
 
     months = 72
     conn = db_session.connection()
@@ -128,11 +127,10 @@ def test_envelope_mirrors_both_sibling_engines(db_session):
     liquid = monthly_liquid_series(months=months, conn=conn)
     investment = monthly_investment_series(months=months, db=db_session)
 
-    assert list(composed.keys()) == ["tool", "rows", "honest_months", "gap_summary", "liquid_drift_estimate"]
+    assert list(composed.keys()) == ["tool", "rows", "honest_months", "gap_summary"]
     assert composed["tool"] == "net_worth_history_series"
     assert composed["tool"] not in (liquid["tool"], investment["tool"])
     assert len(composed["rows"]) == months
-    assert composed["liquid_drift_estimate"] == liquid_drift_estimate(conn=conn)
 
     composed_months = [r["month"] for r in composed["rows"]]
     assert len(composed_months) == len(set(composed_months)), composed_months
@@ -650,7 +648,7 @@ def test_net_worth_history_module_has_no_write_imports():
     allowed_module_level = {
         "from backend.db import SessionLocal",
         "from backend.investment_reconstruction import monthly_investment_series",
-        "from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series",
+        "from backend.reconstruction import monthly_liquid_series",
     }
     for lineno, line in module_level_imports:
         assert line.strip() in allowed_module_level, f"unexpected module-level import at {lineno}: {line}"
@@ -661,16 +659,12 @@ def test_net_worth_history_module_has_no_write_imports():
 
 def test_endpoint_returns_both_halves_per_row(client):
     """D-07, the HTTP contract. GET /cashflow/networth-history returns both
-    sub-objects per row, the D-06 `liquid_drift_estimate` envelope field, and
-    rejects out-of-range/non-integer `months` with 422."""
+    sub-objects per row and rejects out-of-range/non-integer `months` with 422."""
     resp = client.get("/cashflow/networth-history", params={"months": 12})
     assert resp.status_code == 200, resp.text
     body = resp.json()
 
-    assert set(body.keys()) == {"rows", "honest_months", "gap_summary", "liquid_drift_estimate"}
-    assert body["liquid_drift_estimate"] is None or isinstance(body["liquid_drift_estimate"], float), (
-        body["liquid_drift_estimate"]
-    )
+    assert set(body.keys()) == {"rows", "honest_months", "gap_summary"}
     assert len(body["rows"]) == 12
     for row in body["rows"]:
         assert row.get("liquid") is not None, row
