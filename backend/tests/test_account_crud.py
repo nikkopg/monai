@@ -80,8 +80,6 @@ def _cleanup(db, *, account_ids=(), tx_ids=()):
 # ---------------------------------------------------------------------------
 
 def test_post_creates_and_audits(client, api_key, db_session):
-    from backend.models import Account
-
     name = _unique_name("AccCreate")
     resp = client.post(
         "/accounts",

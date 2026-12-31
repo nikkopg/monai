@@ -13,7 +13,6 @@ made-up rate. Runs against monai_test only; the rate adapter is stubbed, so no n
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text
 
 from backend.tests.test_cross_currency_moves import (  # noqa: F401 — fixtures + helpers
     _ISO_DAY,

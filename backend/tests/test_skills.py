@@ -1,6 +1,5 @@
 """Phase 40 skills module: scan, hash, safe read, effective set. Synthetic packs only; no DB."""
 import ast
-import hashlib
 import os
 import re
 from pathlib import Path

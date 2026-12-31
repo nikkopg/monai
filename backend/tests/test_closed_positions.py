@@ -233,7 +233,7 @@ def test_close_never_touches_ledger_totals(authed, db):
 
 
 def test_close_rolls_back_as_one(db):
-    from backend.models import ClosedPosition, Transaction
+    from backend.models import Transaction
     from backend.writes import apply_add_funded_buy, apply_add_funded_sell
 
     acc, plat, tk = _account(db), _platform(db), f"{T}G"

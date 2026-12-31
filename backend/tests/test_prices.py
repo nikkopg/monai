@@ -160,7 +160,6 @@ def test_refresh_tolerates_failing_ticker(client, api_key, monkeypatch):
     None); here we assert the endpoint returns 200 with count fields even when
     every fetch 'fails'.
     """
-    import backend.main as main_mod
 
     def _all_fail(db, *, force=False, **_scope):
         return {"refreshed": 0, "skipped": 0, "failed": 3}

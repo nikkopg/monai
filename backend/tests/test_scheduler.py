@@ -97,7 +97,7 @@ def test_snapshot_writes_one_row_per_holding(db_session):
 def test_snapshot_job_partial_failure_tolerant(db_session, monkeypatch):
     """One ticker's price refresh raising must not abort the whole snapshot:
     the other holdings still get portfolio_value_history rows."""
-    from backend import prices, portfolio
+    from backend import portfolio
 
     good = _random_ticker()
     bad = _random_ticker()

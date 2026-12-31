@@ -232,7 +232,6 @@ def test_propose_edit_holding_creates_proposal(db_session):
     """propose_edit_holding creates a proposal; original holding untouched."""
     from backend.tools import propose_edit_holding
     from backend.models import Holding, Proposal
-    from decimal import Decimal
     from uuid import UUID
 
     h_id = _make_holding(db_session)
@@ -536,7 +535,7 @@ def test_apply_add_portfolio_event_audits_and_recomputes(db_session):
     qty/avg_cost from the ledger (D-01)."""
     from decimal import Decimal
     from backend.writes import apply_add_portfolio_event
-    from backend.models import PortfolioEvent, Holding, AuditLog
+    from backend.models import PortfolioEvent, Holding
 
     ticker = "EVTTEST01"
     _cleanup_ticker(db_session, ticker)
@@ -718,7 +717,7 @@ def test_apply_edit_and_delete_holding_audit(db_session):
     """apply_edit_holding and apply_delete_holding (D-03 direct override) each
     write one AuditLog(entity="holding") row."""
     from backend.writes import apply_add_holding, apply_edit_holding, apply_delete_holding
-    from backend.models import Holding, AuditLog
+    from backend.models import Holding
 
     ticker = "OVERRIDE01"
     _cleanup_ticker(db_session, ticker)
@@ -997,7 +996,7 @@ def test_investments_summary_grouped_payload(db_session):
     'unassigned' group."""
     from decimal import Decimal
     from backend.portfolio import portfolio_summary
-    from backend.models import Platform, PriceCache
+    from backend.models import PriceCache
 
     ticker = "SUMMARY01"
     _cleanup_ticker(db_session, ticker)
@@ -1344,7 +1343,7 @@ def test_apply_add_holding_cash_and_gold_pass_through(db_session):
     pass-through, no code change expected, proven here)."""
     from decimal import Decimal
     from backend.writes import apply_add_holding
-    from backend.models import Holding, AuditLog
+    from backend.models import AuditLog
 
     t_cash = "HLDCASH01"
     t_gold = "HLDGOLD01"

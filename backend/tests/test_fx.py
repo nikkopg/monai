@@ -700,7 +700,6 @@ def _usd_rows() -> list[tuple]:
 
 def test_store_range_is_immutable_and_skips_today(range_env):
     from backend import fx
-    from backend.db import SessionLocal
 
     range_env["pin"](date(1902, 1, 7))
     _seed_cache(date(1902, 1, 6), "16000")
