@@ -1106,8 +1106,7 @@ def close_blocker(holding: Holding, events) -> str | None:
 
     cash: CASH rows are left alone. no_sell: nothing was sold, so there is nothing to realize.
     ledger_not_zero: the events do not sum to zero. negative_running_quantity: the ledger went
-    below zero at some point, so a wrong number would be frozen. Shared with the hand-run
-    script so the live rule and the script's rule cannot drift.
+    below zero at some point, so a wrong number would be frozen.
     """
     if holding.asset_type == "cash" or holding.ticker == "CASH":
         return "cash"
@@ -1145,7 +1144,7 @@ def close_position_if_flat(db: Session, ticker: str, platform_id: int) -> Closed
     ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
     if close_blocker(holding, events) is not None:
         return None
-    # D-16: the hand-run close script has no user; the record belongs to the platform's owner.
+    # D-16: the record belongs to the platform's owner, whoever is in context.
     owner = db.scalar(select(Platform.owner_user_id).where(Platform.id == platform_id))
     if owner is None:
         raise ValueError("Platform not found")

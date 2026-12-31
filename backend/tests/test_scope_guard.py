@@ -97,13 +97,11 @@ ALLOW: dict = {
     ("writes.py", "_check_position_target"): "id-derived: the platform came through scope.require_platform",
     ("writes.py", "_refuse_oversell"): "id-derived: the event was just written on a platform loaded through scope.require_platform",
     ("writes.py", "_ledger_negative"): "id-derived: the platform came from an event loaded through scope.require_portfolio_event",
-    ("writes.py", "close_position_if_flat"): "id-derived: the platform came through scope.require_platform (or the hand-run close script, which acts as the admin)",
+    ("writes.py", "close_position_if_flat"): "id-derived: the platform came through scope.require_platform",
     ("writes.py", "apply_edit_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "apply_delete_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "holding_delete_refusal"): "id-derived: the holding was loaded through scope.require_holding by every caller",
     ("convert_platform_to_usd.py", "*"): "hand-run script, all rows, acts as the admin",
-    ("backfill_coin_fees.py", "*"): "hand-run script, all rows, acts as the admin",
-    ("close_zero_positions.py", "*"): "hand-run script, all rows, acts as the admin",
 }
 
 # ---------------------------------------------------------------------------

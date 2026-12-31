@@ -475,7 +475,7 @@ def test_close_position_if_flat_owner_from_platform(second_user, job_db):
         db.commit()
     finally:
         restore()
-    restore = _as(None)  # the hand-run close script has no user
+    restore = _as(None)  # no user in context
     try:
         rec = close_position_if_flat(db, ticker, plat)
         db.commit()
