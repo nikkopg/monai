@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 
-import { tokens, card, input, btn, btnGhost, categoryPalette } from "../styles";
+import { tokens, input, btn, btnGhost, categoryPalette } from "../styles";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";
-import useDialog from "../components/useDialog";
 
 // ---------------------------------------------------------------------------
 // CategoryManager (Settings) — recursive tree manager for the category
@@ -125,6 +123,7 @@ export default function CategoryManager({ isAdmin }: Props) {
   const [deleteFlow, setDeleteFlow] = useState<DeleteFlow>({ stage: "idle" });
   const [mergeFlow, setMergeFlow] = useState<MergeFlow>({ stage: "idle" });
   const [error, setError] = useState<string | null>(null);
+  const mergeSelect = useRef<HTMLSelectElement>(null);
 
   async function loadCategories() {
     try {
@@ -608,43 +607,29 @@ export default function CategoryManager({ isAdmin }: Props) {
       )}
 
       {mergeFlow.stage === "picking" && (
-        <MergePicker onClose={() => setMergeFlow({ stage: "idle" })}>
-            <p id="merge-picker-title" style={{ fontSize: "var(--fs-body, 14px)", margin: "0 0 16px", color: tokens.color.text }}>
-              Merge &quot;{mergeFlow.from.name}&quot; into which category?
-            </p>
-            <select
-              style={{ ...input, marginBottom: 16 }}
-              value={mergeFlow.into}
-              onChange={(e) => setMergeFlow({ ...mergeFlow, into: e.target.value })}
-            >
-              {flat
-                .filter((c) => c.id !== mergeFlow.from.id)
-                .map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => setMergeFlow({ stage: "idle" })}
-                style={{
-                  background: "transparent",
-                  color: tokens.color.muted,
-                  border: "none",
-                  padding: "8px 16px",
-                  fontSize: "var(--fs-body, 14px)",
-                  cursor: "pointer",
-                }}
-              >
-                Cancel
-              </button>
-              <button type="button" style={btn} onClick={proceedToMergeConfirm}>
-                Merge categories
-              </button>
-            </div>
-        </MergePicker>
+        <ConfirmDialog
+          message={`Merge "${mergeFlow.from.name}" into which category?`}
+          confirmLabel="Merge categories"
+          confirmTone="primary"
+          initialFocus={mergeSelect}
+          onCancel={() => setMergeFlow({ stage: "idle" })}
+          onConfirm={proceedToMergeConfirm}
+        >
+          <select
+            ref={mergeSelect}
+            style={input}
+            value={mergeFlow.into}
+            onChange={(e) => setMergeFlow({ ...mergeFlow, into: e.target.value })}
+          >
+            {flat
+              .filter((c) => c.id !== mergeFlow.from.id)
+              .map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+          </select>
+        </ConfirmDialog>
       )}
 
       {mergeFlow.stage === "confirming" && (
@@ -656,37 +641,5 @@ export default function CategoryManager({ isAdmin }: Props) {
         />
       )}
     </>
-  );
-}
-
-// The merge picker's modal shell: a named dialog with focus, Escape and Tab
-// handling (design review 2026-11-21 F002).
-function MergePicker({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useDialog(ref, onClose);
-  return (
-    <div
-      ref={ref}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="merge-picker-title"
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15,17,21,0.72)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 200,
-      }}
-      onClick={onClose}
-    >
-      <div
-        style={{ ...card, maxWidth: 360, width: "100%", padding: 24, margin: 0 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
   );
 }
