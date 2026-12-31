@@ -1412,6 +1412,19 @@ def _make_proposal(
     return proposal_id, token
 
 
+def _proposed(operation: str, row: dict, summary: str, before: dict | None, after: dict | None) -> dict:
+    """Store a one-row proposal and return the answer every propose_* tool gives."""
+    proposal_id, proposal_token = _make_proposal(operation, {"operation": operation, "rows": [row]})
+    return {
+        "tool": f"propose_{operation}",
+        "proposal_id": proposal_id,
+        "proposal_token": proposal_token,
+        "summary": summary,
+        "before": before,
+        "after": after,
+    }
+
+
 def _tx_to_dict(tx) -> dict:
     """Serialize a Transaction ORM row to a JSON-safe dict."""
     return {
@@ -1498,16 +1511,11 @@ def propose_add_transaction(
         "currency": currency,
         "is_transfer": is_transfer,
     }
-    payload = {"operation": "add_transaction", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_transaction", payload)
-    return {
-        "tool": "propose_add_transaction",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Add transaction: {amount} {currency} on {date}" + (f" at {merchant}" if merchant else ""),
-        "before": None,
-        "after": after,
-    }
+    return _proposed(
+        "add_transaction", {"before": None, "after": after},
+        f"Add transaction: {amount} {currency} on {date}" + (f" at {merchant}" if merchant else ""),
+        before=None, after=after,
+    )
 
 
 def propose_edit_transaction(
@@ -1537,19 +1545,11 @@ def propose_edit_transaction(
     if notes is not None:
         after["notes"] = notes
 
-    payload = {
-        "operation": "edit_transaction",
-        "rows": [{"id": transaction_id, "before": before, "after": after}],
-    }
-    proposal_id, proposal_token = _make_proposal("edit_transaction", payload)
-    return {
-        "tool": "propose_edit_transaction",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Edit transaction #{transaction_id}: {_diff_summary(before, after)}",
-        "before": before,
-        "after": after,
-    }
+    return _proposed(
+        "edit_transaction", {"id": transaction_id, "before": before, "after": after},
+        f"Edit transaction #{transaction_id}: {_diff_summary(before, after)}",
+        before=before, after=after,
+    )
 
 
 def propose_delete_transaction(transaction_id: int) -> dict:
@@ -1563,19 +1563,11 @@ def propose_delete_transaction(transaction_id: int) -> dict:
             return {"tool": "propose_delete_transaction", "error": str(e)}
         before = _tx_before(db, tx)
 
-    payload = {
-        "operation": "delete_transaction",
-        "rows": [{"id": transaction_id, "before": before, "after": None}],
-    }
-    proposal_id, proposal_token = _make_proposal("delete_transaction", payload)
-    return {
-        "tool": "propose_delete_transaction",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Delete transaction #{transaction_id}" + (f" ({before.get('merchant', '')}, {before.get('amount')})" if before else ""),
-        "before": before,
-        "after": None,
-    }
+    return _proposed(
+        "delete_transaction", {"id": transaction_id, "before": before, "after": None},
+        f"Delete transaction #{transaction_id}" + (f" ({before.get('merchant', '')}, {before.get('amount')})" if before else ""),
+        before=before, after=None,
+    )
 
 
 def propose_add_account(
@@ -1587,16 +1579,11 @@ def propose_add_account(
     Does NOT add any data — user must approve.
     """
     after = {"name": name, "type": type, "currency": currency}
-    payload = {"operation": "add_account", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_account", payload)
-    return {
-        "tool": "propose_add_account",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Add account: {name}",
-        "before": None,
-        "after": after,
-    }
+    return _proposed(
+        "add_account", {"before": None, "after": after},
+        f"Add account: {name}",
+        before=None, after=after,
+    )
 
 
 def propose_edit_account(
@@ -1625,19 +1612,11 @@ def propose_edit_account(
         except (scope.NotFound, ValueError) as e:
             return {"tool": "propose_edit_account", "error": str(e)}
 
-    payload = {
-        "operation": "edit_account",
-        "rows": [{"id": account_id, "before": before, "after": after}],
-    }
-    proposal_id, proposal_token = _make_proposal("edit_account", payload)
-    return {
-        "tool": "propose_edit_account",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Edit account #{account_id}: {_diff_summary(before, after)}",
-        "before": before,
-        "after": after,
-    }
+    return _proposed(
+        "edit_account", {"id": account_id, "before": before, "after": after},
+        f"Edit account #{account_id}: {_diff_summary(before, after)}",
+        before=before, after=after,
+    )
 
 
 def propose_delete_account(account_id: int) -> dict:
@@ -1666,19 +1645,11 @@ def propose_delete_account(account_id: int) -> dict:
 
         before = _account_to_dict(acc)
 
-    payload = {
-        "operation": "delete_account",
-        "rows": [{"id": account_id, "before": before, "after": None}],
-    }
-    proposal_id, proposal_token = _make_proposal("delete_account", payload)
-    return {
-        "tool": "propose_delete_account",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Delete account #{account_id} ({before.get('name', '')})",
-        "before": before,
-        "after": None,
-    }
+    return _proposed(
+        "delete_account", {"id": account_id, "before": before, "after": None},
+        f"Delete account #{account_id} ({before.get('name', '')})",
+        before=before, after=None,
+    )
 
 
 def propose_rename_category(old_name: str, new_name: str) -> dict:
@@ -1715,19 +1686,11 @@ def propose_rename_category(old_name: str, new_name: str) -> dict:
             {"cid": cat_id},
         ).scalar() or 0)
 
-    payload = {
-        "operation": "rename_category",
-        "rows": [{"old_name": old_name, "new_name": new_name, "affected_count": affected_count}],
-    }
-    proposal_id, proposal_token = _make_proposal("rename_category", payload)
-    return {
-        "tool": "propose_rename_category",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Rename category '{old_name}' → '{new_name}' ({affected_count} transactions affected)",
-        "before": {"category": old_name, "affected_count": affected_count},
-        "after": {"category": new_name, "affected_count": affected_count},
-    }
+    return _proposed(
+        "rename_category", {"old_name": old_name, "new_name": new_name, "affected_count": affected_count},
+        f"Rename category '{old_name}' → '{new_name}' ({affected_count} transactions affected)",
+        before={"category": old_name, "affected_count": affected_count}, after={"category": new_name, "affected_count": affected_count},
+    )
 
 
 def propose_merge_category(from_name: str, into_name: str) -> dict:
@@ -1770,19 +1733,11 @@ def propose_merge_category(from_name: str, into_name: str) -> dict:
             {"cid": src[0]},
         ).scalar() or 0)
 
-    payload = {
-        "operation": "merge_category",
-        "rows": [{"from_name": from_name, "into_name": into_name, "affected_count": affected_count}],
-    }
-    proposal_id, proposal_token = _make_proposal("merge_category", payload)
-    return {
-        "tool": "propose_merge_category",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Merge category '{from_name}' into '{into_name}' ({affected_count} transactions affected)",
-        "before": {"category": from_name, "affected_count": affected_count},
-        "after": {"category": into_name, "affected_count": affected_count},
-    }
+    return _proposed(
+        "merge_category", {"from_name": from_name, "into_name": into_name, "affected_count": affected_count},
+        f"Merge category '{from_name}' into '{into_name}' ({affected_count} transactions affected)",
+        before={"category": from_name, "affected_count": affected_count}, after={"category": into_name, "affected_count": affected_count},
+    )
 
 
 def _missing_platform(tool: str, platform_id) -> dict | None:
@@ -1820,16 +1775,11 @@ def propose_add_holding(
         "currency": currency,
         "asset_type": asset_type,
     }
-    payload = {"operation": "add_holding", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_holding", payload)
-    return {
-        "tool": "propose_add_holding",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Add holding: {quantity} {ticker} @ {avg_cost} {currency}",
-        "before": None,
-        "after": after,
-    }
+    return _proposed(
+        "add_holding", {"before": None, "after": after},
+        f"Add holding: {quantity} {ticker} @ {avg_cost} {currency}",
+        before=None, after=after,
+    )
 
 
 def propose_edit_holding(
@@ -1863,19 +1813,11 @@ def propose_edit_holding(
     if asset_type is not None:
         after["asset_type"] = asset_type
 
-    payload = {
-        "operation": "edit_holding",
-        "rows": [{"id": holding_id, "before": before, "after": after}],
-    }
-    proposal_id, proposal_token = _make_proposal("edit_holding", payload)
-    return {
-        "tool": "propose_edit_holding",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Edit holding #{holding_id} ({before.get('ticker', '')}): {_diff_summary(before, after)}",
-        "before": before,
-        "after": after,
-    }
+    return _proposed(
+        "edit_holding", {"id": holding_id, "before": before, "after": after},
+        f"Edit holding #{holding_id} ({before.get('ticker', '')}): {_diff_summary(before, after)}",
+        before=before, after=after,
+    )
 
 
 def propose_delete_holding(holding_id: int) -> dict:
@@ -1894,19 +1836,11 @@ def propose_delete_holding(holding_id: int) -> dict:
             return {"tool": "propose_delete_holding", "error": refusal}
         before = _holding_to_dict(h)
 
-    payload = {
-        "operation": "delete_holding",
-        "rows": [{"id": holding_id, "before": before, "after": None}],
-    }
-    proposal_id, proposal_token = _make_proposal("delete_holding", payload)
-    return {
-        "tool": "propose_delete_holding",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Delete holding #{holding_id} ({before.get('ticker', '')})",
-        "before": before,
-        "after": None,
-    }
+    return _proposed(
+        "delete_holding", {"id": holding_id, "before": before, "after": None},
+        f"Delete holding #{holding_id} ({before.get('ticker', '')})",
+        before=before, after=None,
+    )
 
 
 def propose_add_transfer(
@@ -1958,17 +1892,12 @@ def propose_add_transfer(
     after = {"leg_a": leg_a, "leg_b": leg_b}
     if to_amount is not None:
         after["to_amount"] = str(Decimal(str(abs(to_amount))))
-    payload = {"operation": "add_transfer", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_transfer", payload)
-    return {
-        "tool": "propose_add_transfer",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Transfer {amount} {ccy_a} from {from_account} to {to_account}"
+    return _proposed(
+        "add_transfer", {"before": None, "after": after},
+        f"Transfer {amount} {ccy_a} from {from_account} to {to_account}"
         + (f", receiving {to_amount} {ccy_b}" if ccy_a != ccy_b else ""),
-        "before": None,
-        "after": after,
-    }
+        before=None, after=after,
+    )
 
 
 def _funded_after(
@@ -2051,16 +1980,11 @@ def propose_add_funded_buy(
                           cash_amount, event_currency, date, notes, asset_type, fee, fee_kind)
     if after is None:
         return _no_liquid_account("propose_add_funded_buy", source_account_name)
-    payload = {"operation": "add_funded_buy", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_funded_buy", payload)
-    return {
-        "tool": "propose_add_funded_buy",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Buy {quantity} {ticker} @ {price} {after['event_currency']} funded by {cash_amount} {after['cash_currency']} from {source_account_name}{_fee_note(after)}",
-        "before": None,
-        "after": after,
-    }
+    return _proposed(
+        "add_funded_buy", {"before": None, "after": after},
+        f"Buy {quantity} {ticker} @ {price} {after['event_currency']} funded by {cash_amount} {after['cash_currency']} from {source_account_name}{_fee_note(after)}",
+        before=None, after=after,
+    )
 
 
 def propose_add_funded_sell(
@@ -2095,16 +2019,11 @@ def propose_add_funded_sell(
                           cash_amount, event_currency, date, notes, asset_type, fee, fee_kind)
     if after is None:
         return _no_liquid_account("propose_add_funded_sell", source_account_name)
-    payload = {"operation": "add_funded_sell", "rows": [{"before": None, "after": after}]}
-    proposal_id, proposal_token = _make_proposal("add_funded_sell", payload)
-    return {
-        "tool": "propose_add_funded_sell",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Sell {quantity} {ticker} @ {price} {after['event_currency']}, credit {cash_amount} {after['cash_currency']} to {source_account_name}{_fee_note(after)}",
-        "before": None,
-        "after": after,
-    }
+    return _proposed(
+        "add_funded_sell", {"before": None, "after": after},
+        f"Sell {quantity} {ticker} @ {price} {after['event_currency']}, credit {cash_amount} {after['cash_currency']} to {source_account_name}{_fee_note(after)}",
+        before=None, after=after,
+    )
 
 
 def propose_add_balance_adjustment(account_id: int, target_balance: float) -> dict:
@@ -2119,19 +2038,11 @@ def propose_add_balance_adjustment(account_id: int, target_balance: float) -> di
         except scope.NotFound as e:
             return {"tool": "propose_add_balance_adjustment", "error": str(e)}
 
-    payload = {
-        "operation": "add_balance_adjustment",
-        "rows": [{"account_id": account_id, "target_balance": str(target_balance)}],
-    }
-    proposal_id, proposal_token = _make_proposal("add_balance_adjustment", payload)
-    return {
-        "tool": "propose_add_balance_adjustment",
-        "proposal_id": proposal_id,
-        "proposal_token": proposal_token,
-        "summary": f"Adjust account #{account_id} ({acc_name}) balance to {target_balance}",
-        "before": None,
-        "after": {"account_id": account_id, "target_balance": str(target_balance)},
-    }
+    return _proposed(
+        "add_balance_adjustment", {"account_id": account_id, "target_balance": str(target_balance)},
+        f"Adjust account #{account_id} ({acc_name}) balance to {target_balance}",
+        before=None, after={"account_id": account_id, "target_balance": str(target_balance)},
+    )
 
 
 def _plain_numbers(x):
