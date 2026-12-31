@@ -183,27 +183,6 @@ def test_refresh_requires_api_key(client, api_key):
 # Quick 260711-rb2: multi-platform dedup — same ticker, two platforms, one fetch
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 def test_refresh_dedups_same_ticker_across_platforms(db_session, monkeypatch):
     """Two holdings, same ticker, on different platforms -> the crypto adapter
     is called ONCE for that ticker; both positions read the same cached price

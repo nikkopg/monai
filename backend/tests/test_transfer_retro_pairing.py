@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
 
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "011_retro_pair_transfers.py"
@@ -68,31 +67,6 @@ def migration():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-# ---------------------------------------------------------------------------
-# DB fixtures — skip if Postgres not available (matches test_write_tools.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

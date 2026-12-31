@@ -22,8 +22,6 @@ from backend.tests.test_cross_currency_moves import (  # noqa: F401 — fixtures
     _holding,
     _post,
     _seed_event,
-    db_available,
-    db_session,
     zz45,
 )
 

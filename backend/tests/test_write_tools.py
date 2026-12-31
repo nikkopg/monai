@@ -20,37 +20,11 @@ from sqlalchemy import bindparam, text
 
 
 # ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
 # Seed-row helpers
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module", autouse=True)
-def _holder_account(db_available):
+def _holder_account():
     """An account the admin owns, for the records these tests seed: a record belongs to a visible
     account (49-03), so one with no account is not found. Removed with its records after the module."""
     from backend.db import engine
@@ -528,14 +502,6 @@ def test_apply_delete_platform_reassigns_holdings(db_session):
 
 def test_post_platforms_requires_api_key(client, api_key):
     """POST /platforms without the key → 401; with the key → 201 and the row."""
-    from backend.db import engine
-
-    # Skip cleanly when Postgres is down (mirrors db_available)
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
 
     name = "AuthCheckPlatformWTT"
     from backend.db import SessionLocal
@@ -767,13 +733,6 @@ def test_apply_add_portfolio_event_same_ticker_two_platforms_independent(db_sess
 def test_portfolio_event_rejects_unknown_type(client, api_key):
     """POST /portfolio-events with event_type 'gift' → 422 at the schema
     boundary, BEFORE any recompute runs (T-05-03-EVT)."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     r = client.post(
         "/portfolio-events",
         json={"ticker": "GIFTTEST", "event_type": "gift",
@@ -1205,13 +1164,6 @@ def test_create_holding_duplicate_ticker_platform_returns_422(client, api_key):
     returns a clean 422 (composite unique constraint), not a raw 500 from an
     uncaught IntegrityError. Quick 260711-rb2: uniqueness key is now
     (ticker, platform_id), not ticker alone."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     from backend.db import SessionLocal
     from backend.models import Holding, Platform
 
@@ -1258,13 +1210,6 @@ def test_create_holding_missing_platform_id_returns_422(client, api_key):
 def test_create_holding_same_ticker_two_platforms_both_created(client, api_key):
     """POST /holdings with the SAME ticker on two DIFFERENT platforms → both
     return 201, not a 422 (position identity is (ticker, platform_id))."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     from backend.db import SessionLocal
     from backend.models import Holding, Platform
 

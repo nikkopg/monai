@@ -72,32 +72,6 @@ def migration():
 
 
 # ---------------------------------------------------------------------------
-# DB fixtures — skip if Postgres not available (matches test_write_tools.py,
-# test_transfer_retro_pairing.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
 # Seed helpers — self-seeded, id-agnostic. NEVER seed account_id IS NULL
 # (would poison plan 19-03's orphan tripwire).
 # ---------------------------------------------------------------------------

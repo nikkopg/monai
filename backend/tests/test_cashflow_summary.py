@@ -7,7 +7,7 @@ account_balances() (CASH-03/D-04, per-account current_balance + period_net).
 
 These tests exercise tools.py directly, not the HTTP endpoint (that's Plan 03).
 
-Reuses the db_available/db_session fixtures and _make_account/_make_transaction
+Uses the shared db_session fixture and the _make_account/_make_transaction
 seed-row helper style from test_write_tools.py — no new fixture machinery.
 """
 
@@ -16,32 +16,6 @@ import datetime
 import pytest
 
 from sqlalchemy import text
-
-
-# ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available (mirrors test_write_tools.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

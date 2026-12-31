@@ -41,7 +41,7 @@ def _purge(db) -> None:
 
 
 @pytest.fixture()
-def db(db_available):
+def db():
     from backend.db import SessionLocal
 
     s = SessionLocal()
@@ -51,18 +51,6 @@ def db(db_available):
     finally:
         _purge(s)
         s.close()
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:  # pragma: no cover
-        pytest.skip(f"Postgres not available: {e}")
-    return True
 
 
 def _account(db, currency="IDR") -> str:

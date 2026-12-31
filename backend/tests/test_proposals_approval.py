@@ -21,27 +21,6 @@ def _signed_in(client, user_session):
     client.headers.pop("X-Monai-Session", None)
 
 
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 _PAYLOAD = {"operation": "add_transaction", "rows": []}
 
 
@@ -232,7 +211,7 @@ REJECT_SCOPE_MSG = "Rejecting a non-chat proposal requires the approver key"
 
 
 @pytest.fixture()
-def seed(db_available):
+def seed():
     from backend.db import SessionLocal
     from backend.models import Proposal
 
@@ -287,7 +266,7 @@ def _appr(approver_key):
     return {"MONAI_APPROVER_KEY": approver_key}
 
 
-def test_legacy_pending_chat_proposal_confirms_by_token(client, api_key, db_available):
+def test_legacy_pending_chat_proposal_confirms_by_token(client, api_key):
     from backend.db import SessionLocal
 
     pid, token = str(uuid.uuid4()), secrets.token_urlsafe(32)

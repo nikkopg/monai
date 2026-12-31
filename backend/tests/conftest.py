@@ -4,6 +4,7 @@ Shared pytest fixtures for the monai backend test suite.
 Provides:
   client       — FastAPI TestClient for all HTTP-level tests (sync)
   async_client — httpx.AsyncClient for async endpoint tests (query-stream, proposals)
+  db_session   — a plain SQLAlchemy session on the test database, closed after the test
   api_key      — sets MONAI_API_KEY env var for tests that exercise write endpoints
   approver_key — sets MONAI_APPROVER_KEY for approve/reject tests; differs from api_key
   authed       — opt-in: client + api_key, with the MONAI_API_KEY header set for one test
@@ -175,6 +176,18 @@ async def async_client():
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as ac:
         yield ac
+
+
+@pytest.fixture()
+def db_session():
+    """A session on the test database. Commits stay: each test removes its own rows."""
+    from backend.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------

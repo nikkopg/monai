@@ -7,9 +7,8 @@ A POST to a nonexistent route returns 404 — the intended RED signal, mirroring
 Phase 13's lazy-import RED idiom on the agent side. These tests turn GREEN
 once Plan 14-03 adds the routes.
 
-Fixtures `client`/`api_key` come from conftest.py (session-scoped TestClient +
-monkeypatched MONAI_API_KEY). `db_available`/`db_session` are defined locally,
-mirroring test_account_crud.py.
+Fixtures `client`/`api_key`/`db_session` come from conftest.py (session-scoped
+TestClient + monkeypatched MONAI_API_KEY).
 
 Requires a live Postgres. Tests seed + clean up their own `zz14test-`-prefixed
 rows.
@@ -19,27 +18,6 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

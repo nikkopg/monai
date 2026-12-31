@@ -9,7 +9,7 @@ classification gap (D-05/D-06). Agent registration for net_worth (the
 chat-tool-dual-registration gap that bit Phase 7) is now guarded by
 test_mcp.py's snapshot and parity tests, not by a test in this file.
 
-Reuses the db_available/db_session fixture + _make_account/_make_transaction
+Uses the shared db_session fixture + _make_account/_make_transaction
 seed-helper style from test_cashflow_summary.py; _make_account here adds a
 `type` param so it can seed both liquid and investment accounts.
 """
@@ -18,33 +18,6 @@ import datetime
 
 import pytest
 
-from sqlalchemy import text
-
-
-# ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available (mirrors test_cashflow_summary.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

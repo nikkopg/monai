@@ -94,13 +94,6 @@ def db_available():
     from sqlalchemy import text
     from backend.db import engine
 
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-        return
-
     ids: dict[str, int] = {}
     with engine.begin() as c:
         # Clear any seed leaked by a killed prior run — the seed names are

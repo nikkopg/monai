@@ -27,27 +27,6 @@ def _signed_in(client, user_session):
     client.headers.pop("X-Monai-Session", None)
 
 
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 # Use module-level client to avoid re-importing; api_key fixture patches auth
 @pytest.fixture(scope="module")
 def client() -> TestClient:
@@ -69,7 +48,7 @@ def api_key(monkeypatch: pytest.MonkeyPatch) -> str:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module", autouse=True)
-def _holder_account(db_available):
+def _holder_account():
     """An account the admin owns, for the records these tests seed: a record belongs to a visible
     account (49-03), so one with no account answers 404. Removed with its records after the module."""
     from backend.db import engine

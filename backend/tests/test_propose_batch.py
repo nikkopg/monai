@@ -27,11 +27,7 @@ def _signed_in(client, user_session):
 @pytest.fixture()
 def db():
     from backend.db import SessionLocal
-    try:
-        s = SessionLocal()
-        s.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    s = SessionLocal()
     try:
         yield s
     finally:
