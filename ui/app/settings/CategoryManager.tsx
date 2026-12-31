@@ -308,9 +308,50 @@ export default function CategoryManager({ isAdmin }: Props) {
     );
   }
 
+  /** Name, swatches, icon, Save and Cancel: the same controls for adding and editing. */
+  function renderFields(flow: Exclude<EditFlow, { mode: "idle" }>, onSave: () => void) {
+    const adding = flow.mode === "add";
+    return (
+      <>
+        {!adding && flow.node.is_system ? (
+          <span style={{ fontSize: "var(--fs-body, 13px)", marginLeft: 4 }}>{flow.node.name}</span>
+        ) : (
+          <input
+            style={{ ...input, width: adding ? 160 : 180 }}
+            value={flow.name}
+            placeholder={adding ? "Category name" : undefined}
+            onChange={(e) => setEditFlow({ ...flow, name: e.target.value })}
+          />
+        )}
+        {adding && flow.parentId === null && (
+          <select
+            style={{ ...input, width: 100 }}
+            value={flow.kind}
+            onChange={(e) => setEditFlow({ ...flow, kind: e.target.value })}
+          >
+            <option value="expense">expense</option>
+            <option value="income">income</option>
+          </select>
+        )}
+        {renderSwatchPicker(flow.color, !adding || flow.parentId !== null, (hex) => setEditFlow({ ...flow, color: hex }))}
+        <input
+          style={{ ...input, width: 60 }}
+          value={flow.icon}
+          placeholder="emoji"
+          onChange={(e) => setEditFlow({ ...flow, icon: e.target.value })}
+        />
+        <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={onSave}>
+          Save
+        </button>
+        <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
+          Cancel
+        </button>
+      </>
+    );
+  }
+
   function renderAddRow(depth: number) {
     if (editFlow.mode !== "add") return null;
-    const { name, color, icon, kind, parentId } = editFlow;
     return (
       <div
         style={{
@@ -323,35 +364,7 @@ export default function CategoryManager({ isAdmin }: Props) {
           flexWrap: "wrap",
         }}
       >
-        <input
-          style={{ ...input, width: 160 }}
-          value={name}
-          placeholder="Category name"
-          onChange={(e) => setEditFlow({ ...editFlow, name: e.target.value })}
-        />
-        {parentId === null && (
-          <select
-            style={{ ...input, width: 100 }}
-            value={kind}
-            onChange={(e) => setEditFlow({ ...editFlow, kind: e.target.value })}
-          >
-            <option value="expense">expense</option>
-            <option value="income">income</option>
-          </select>
-        )}
-        {renderSwatchPicker(color, parentId !== null, (hex) => setEditFlow({ ...editFlow, color: hex }))}
-        <input
-          style={{ ...input, width: 60 }}
-          value={icon}
-          placeholder="emoji"
-          onChange={(e) => setEditFlow({ ...editFlow, icon: e.target.value })}
-        />
-        <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={saveAdd}>
-          Save
-        </button>
-        <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
-          Cancel
-        </button>
+        {renderFields(editFlow, saveAdd)}
       </div>
     );
   }
@@ -419,28 +432,7 @@ export default function CategoryManager({ isAdmin }: Props) {
 
           {activeEdit ? (
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
-              {activeEdit.node.is_system ? (
-                <span style={{ fontSize: "var(--fs-body, 13px)", marginLeft: 4 }}>{activeEdit.node.name}</span>
-              ) : (
-                <input
-                  style={{ ...input, width: 180 }}
-                  value={activeEdit.name}
-                  onChange={(e) => setEditFlow({ ...activeEdit, name: e.target.value })}
-                />
-              )}
-              {renderSwatchPicker(activeEdit.color, true, (hex) => setEditFlow({ ...activeEdit, color: hex }))}
-              <input
-                style={{ ...input, width: 60 }}
-                value={activeEdit.icon}
-                placeholder="emoji"
-                onChange={(e) => setEditFlow({ ...activeEdit, icon: e.target.value })}
-              />
-              <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={saveEdit}>
-                Save
-              </button>
-              <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
-                Cancel
-              </button>
+              {renderFields(activeEdit, saveEdit)}
             </div>
           ) : (
             <>
