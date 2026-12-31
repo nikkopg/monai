@@ -83,15 +83,6 @@ function descendantIds(node: CategoryNode): Set<number> {
   return ids;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  const n = parseInt(clean, 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 const badgeStyle: React.CSSProperties = {
   fontSize: "var(--fs-xs, 12px)",
   // muted text on the border tint was 2.85:1; on tint2 it passes 4.5:1.
@@ -275,7 +266,7 @@ export default function CategoryManager({ isAdmin }: Props) {
           width: 22,
           height: 22,
           borderRadius: tokens.radius.pill,
-          background: hexToRgba(hex, 0.16),
+          background: `color-mix(in srgb, ${hex} 16%, transparent)`,
           fontSize: "var(--fs-body, 13px)",
           flexShrink: 0,
         }}
