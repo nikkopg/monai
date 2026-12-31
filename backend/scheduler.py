@@ -139,46 +139,37 @@ def build_scheduler() -> AsyncIOScheduler:
     start()/shutdown(). 01:00 Asia/Jakarta is a low-traffic window (D-14 leaves
     the time to Claude's discretion).
     """
-    scheduler = AsyncIOScheduler(timezone="Asia/Jakarta")
+    tz = "Asia/Jakarta"
+    scheduler = AsyncIOScheduler(timezone=tz)
+    # Passed per job, not as job_defaults: those only apply once the scheduler starts.
+    common = dict(replace_existing=True, misfire_grace_time=3600, coalesce=True, max_instances=1)
     scheduler.add_job(
         daily_fx_warm_job,
-        trigger=CronTrigger(hour=0, minute=30, timezone="Asia/Jakarta"),
+        trigger=CronTrigger(hour=0, minute=30, timezone=tz),
         id="daily_fx_warm",
-        replace_existing=True,
-        misfire_grace_time=3600,
-        coalesce=True,
-        max_instances=1,
+        **common,
     )
     scheduler.add_job(
         daily_portfolio_snapshot_job,
-        trigger=CronTrigger(hour=1, minute=0, timezone="Asia/Jakarta"),
+        trigger=CronTrigger(hour=1, minute=0, timezone=tz),
         id="daily_portfolio_snapshot",
-        replace_existing=True,
-        misfire_grace_time=3600,
-        coalesce=True,
-        max_instances=1,
+        **common,
         # One run at boot: the app is often off at 01:00, and a skipped day is
         # never backfilled. Rows already written today are skipped, not doubled.
-        next_run_time=datetime.now(ZoneInfo("Asia/Jakarta")),
+        next_run_time=datetime.now(ZoneInfo(tz)),
     )
     scheduler.add_job(
         daily_attachment_purge_job,
-        trigger=CronTrigger(hour=3, minute=0, timezone="Asia/Jakarta"),
+        trigger=CronTrigger(hour=3, minute=0, timezone=tz),
         id="daily_attachment_purge",
-        replace_existing=True,
-        misfire_grace_time=3600,
-        coalesce=True,
-        max_instances=1,
+        **common,
     )
     # next_run_time=now adds one run at boot, so a day the server was down at 06:00 still proposes.
     scheduler.add_job(
         daily_bond_proposals_job,
-        trigger=CronTrigger(hour=6, minute=0, timezone="Asia/Jakarta"),
+        trigger=CronTrigger(hour=6, minute=0, timezone=tz),
         id="daily_bond_proposals",
-        replace_existing=True,
-        misfire_grace_time=3600,
-        coalesce=True,
-        max_instances=1,
-        next_run_time=datetime.now(ZoneInfo("Asia/Jakarta")),
+        **common,
+        next_run_time=datetime.now(ZoneInfo(tz)),
     )
     return scheduler
