@@ -5,6 +5,7 @@
 // .inv-row / .plat-row, whose phone layout places children by index).
 
 import { tokens, card } from "../styles";
+import { fmtPlain } from "../lib/api";
 import {
   fmtDayMonth,
   fmtDayMonthYear,
@@ -13,8 +14,6 @@ import {
   type BondInfo,
   type CouponEvent,
 } from "../lib/bond";
-
-const fmtPlain = (n: number) => new Intl.NumberFormat("en-US").format(Math.round(n));
 
 const xs = "var(--fs-xs, 12px)";
 

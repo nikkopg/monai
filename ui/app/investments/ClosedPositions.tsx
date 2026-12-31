@@ -11,7 +11,9 @@ import { useState } from "react";
 
 import { tokens, input, btn } from "../styles";
 import { extractDetail } from "../lib/api";
+import { fmtAmountSigned } from "../lib/money";
 import RowMenu from "../components/RowMenu";
+import { pnlColor } from "./format";
 import { columnHeader, groupRow } from "./sectionStyles";
 
 export type ClosedPosition = {
@@ -22,11 +24,6 @@ export type ClosedPosition = {
   realized_pnl: number;
   close_date: string;
 };
-
-const fmtSigned = (n: number) =>
-  new Intl.NumberFormat("en-US", { signDisplay: "always" }).format(Math.round(n));
-const pnlColor = (n: number) =>
-  n >= 0 ? tokens.color.green : tokens.color.terracotta;
 
 const textBtn: React.CSSProperties = {
   background: "transparent",
@@ -118,7 +115,7 @@ export default function ClosedPositions({
                 <td colSpan={2} style={cell}>
                   {name}
                 </td>
-                <td style={{ ...cell, textAlign: "right", color: pnlColor(sum) }}>{fmtSigned(sum)}</td>
+                <td style={{ ...cell, textAlign: "right", color: pnlColor(sum) }}>{fmtAmountSigned(sum)}</td>
                 <td style={cell} />
               </tr>,
               ...list.map((r) =>
@@ -170,7 +167,7 @@ export default function ClosedPositions({
                     <td>{r.ticker}</td>
                     <td style={{ textAlign: "right" }}>{r.close_date}</td>
                     <td style={{ textAlign: "right", color: pnlColor(r.realized_pnl) }}>
-                      {fmtSigned(r.realized_pnl)}
+                      {fmtAmountSigned(r.realized_pnl)}
                     </td>
                     <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                       <RowMenu
