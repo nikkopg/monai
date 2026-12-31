@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 import type { CSSProperties } from "react";
 
 import { tokens } from "../styles";
+import useMenu from "./useMenu";
 
 // ---------------------------------------------------------------------------
 // RowMenu (quick 261011-mgj): the one per-row "⋯" options menu, lifted from the
 // chat sidebar (261011-lfz). The caller supplies the full aria-label
-// ("<Noun> options: <name>") and the items; RowMenu owns open state, focus
+// ("<Noun> options: <name>") and the items; useMenu owns open state, focus
 // handling and keyboard behaviour. Choosing an item closes the menu, refocuses
 // the ⋯ button, THEN runs onSelect, so a ConfirmDialog opened by the item
 // records the still-mounted ⋯ (not the unmounting menuitem) as its opener.
@@ -42,35 +43,9 @@ const textBtn: CSSProperties = {
 
 export default function RowMenu({ label, items, id, className }: Props) {
   const uid = useId();
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
+  const { open, setOpen, wrapRef, btnRef, onMenuKeyDown } = useMenu();
   const btnId = id ?? `${uid}-btn`;
   const listId = `${uid}-list`;
-
-  // Focus the first item on open; close on outside mousedown; Escape (capture
-  // phase + stopPropagation, like ConfirmDialog) closes only the menu so the
-  // mobile chat drawer's own Escape listener does not also fire.
-  useEffect(() => {
-    if (!open) return;
-    wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      setOpen(false);
-      btnRef.current?.focus();
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [open]);
 
   return (
     <span
@@ -120,18 +95,7 @@ export default function RowMenu({ label, items, id, className }: Props) {
             padding: 4,
             whiteSpace: "nowrap",
           }}
-          onKeyDown={(e) => {
-            if (e.key === "Tab") {
-              setOpen(false);
-              return;
-            }
-            if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-            e.preventDefault();
-            const els = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-            const i = els.indexOf(document.activeElement as HTMLElement);
-            const step = e.key === "ArrowDown" ? 1 : -1;
-            els[(i + step + els.length) % els.length]?.focus();
-          }}
+          onKeyDown={onMenuKeyDown}
         >
           {items.map((it) => (
             <button

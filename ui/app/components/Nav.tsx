@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { tokens } from "../styles";
+import useMenu from "./useMenu";
 import { useVisiblePoll } from "../lib/useVisiblePoll";
 import {
   badgeText,
@@ -190,9 +191,8 @@ const dockMenuRow: React.CSSProperties = {
   textDecoration: "none",
 };
 
-// Floating pill dock for phones (261115-s37). The More menu copies RowMenu's
-// behaviour (focus first item, outside mousedown, capture-phase Escape, Tab
-// closes) but opens upward, has an icon trigger and holds a Link.
+// Floating pill dock for phones (261115-s37). The More menu behaves
+// like RowMenu (useMenu) but opens upward, has an icon trigger and holds a Link.
 function PhoneDock({
   pathname,
   isActive,
@@ -209,38 +209,15 @@ function PhoneDock({
   setupOpen: boolean;
 }) {
   const uid = useId();
-  const [moreOpen, setMoreOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
+  const { open: moreOpen, setOpen: setMoreOpen, wrapRef, btnRef, onMenuKeyDown } = useMenu();
   const btnId = `${uid}-more`;
   const menuId = `${uid}-menu`;
   const settings = NAV_LINKS.find((l) => l.href === "/settings")!;
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const onDown = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setMoreOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMoreOpen(false);
-      btnRef.current?.focus();
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [moreOpen]);
-
   // Close the menu when the route changes.
   useEffect(() => {
     setMoreOpen(false);
-  }, [pathname]);
+  }, [pathname, setMoreOpen]);
 
   return (
     <nav
@@ -336,18 +313,7 @@ function PhoneDock({
               borderRadius: tokens.radius.md,
               boxShadow: "0 8px 24px rgba(35,32,27,.15)",
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Tab") {
-                setMoreOpen(false);
-                return;
-              }
-              if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-              e.preventDefault();
-              const els = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-              const i = els.indexOf(document.activeElement as HTMLElement);
-              const step = e.key === "ArrowDown" ? 1 : -1;
-              els[(i + step + els.length) % els.length]?.focus();
-            }}
+            onKeyDown={onMenuKeyDown}
           >
             {name && (
               <div
