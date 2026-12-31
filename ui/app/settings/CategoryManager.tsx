@@ -23,10 +23,7 @@ import useDialog from "../components/useDialog";
 // POST /api/categories/merge — it combines two DIFFERENT named categories'
 // transaction history, which the newer per-node PUT/DELETE cannot express.
 // Per-node name/color/icon edits go through PUT /categories/{id} (built in
-// plan 11-03 specifically as the one-shot edit endpoint for this UI) rather
-// than the legacy single-field POST /categories/rename, since PUT already
-// covers rename as a subset and avoids a second network round-trip when both
-// name and color/icon change together.
+// plan 11-03 specifically as the one-shot edit endpoint for this UI).
 // ---------------------------------------------------------------------------
 
 type CategoryNode = {
@@ -43,7 +40,6 @@ type CategoryNode = {
 };
 
 type Props = {
-  onChanged: () => void;
   // Edit, Merge and Delete are admin-only (D-19); the backend refuses them for anyone else.
   isAdmin: boolean;
 };
@@ -121,7 +117,7 @@ const badgeStyle: React.CSSProperties = {
   marginLeft: 8,
 };
 
-export default function CategoryManager({ onChanged, isAdmin }: Props) {
+export default function CategoryManager({ isAdmin }: Props) {
   const [tree, setTree] = useState<CategoryNode[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
@@ -193,7 +189,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setEditFlow({ mode: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't add category: ${await extractDetail(r)}. Nothing was changed.`);
       }
@@ -217,7 +212,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setEditFlow({ mode: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't edit category: ${await extractDetail(r)}. Nothing was changed.`);
       }
@@ -233,7 +227,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setDeleteFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
         return;
       }
       if (r.status === 422) {
@@ -285,7 +278,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setDeleteFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't delete category: ${await extractDetail(r)}. Nothing was changed.`);
         setDeleteFlow({ stage: "idle" });
@@ -320,7 +312,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setMergeFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't merge category: ${await extractDetail(r)}. Nothing was changed.`);
         setMergeFlow({ stage: "idle" });

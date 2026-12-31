@@ -6,7 +6,7 @@ Pins the direct REST write path for transactions (PUT/DELETE /transactions/{id})
   - DELETE removes the row and writes an AuditLog "delete" row
   - unknown id → 404
   - each mutating route is auth-protected (require_api_key) and routes through
-    the backend/writes.py apply_* helpers (never inline ORM), then reset_engine()
+    the backend/writes.py apply_* helpers (never inline ORM)
 
 Requires a live Postgres (docker compose up db). Tests seed + clean up rows.
 """

@@ -230,14 +230,6 @@ def end_session(session_id: int) -> None:
         conn.execute(text("DELETE FROM sessions WHERE id = :i"), {"i": session_id})
 
 
-def set_password(user_id: int, password: str) -> None:
-    with engine.begin() as conn:
-        conn.execute(
-            text("UPDATE users SET password_hash = :h WHERE id = :i"),
-            {"h": hash_password(password), "i": user_id},
-        )
-
-
 def _keys(username: str, client_ip: str | None) -> list[tuple[str, str]]:
     return [("u", username.strip().lower()), ("ip", client_ip or "direct")]
 

@@ -419,19 +419,9 @@ button.dock-menu-item {
   }
 }
 
-/* Settings rows on phones (261115-oax P4). The provider control fills its card,
-   category rows wrap so the system note drops under the name (lined up past the
+/* Settings rows on phones (261115-oax P4). Category rows wrap so the system note drops under the name (lined up past the
    arrow) and the menu stays on the name line. */
 @media (max-width: 560px) {
-  .seg-fill {
-    display: flex !important;
-  }
-  .seg-fill > button {
-    flex-grow: 1 !important;
-    flex-basis: 0 !important;
-    padding-left: 4px !important;
-    padding-right: 4px !important;
-  }
   .cat-row {
     flex-wrap: wrap;
   }
@@ -643,7 +633,7 @@ article[id^="proposal-"]:target {
   }
 }
 
-/* Phone pills: every toggle (Pills, Settings provider) is one size. 36px visible,
+/* Phone pills: every toggle (Pills) is one size. 36px visible,
    with ::before stretching the hit area to 44px through the track's padding and
    border; .pill-btn.coarse-tap outranks the 44px touch rule. The dark track gets
    a transparent border so it matches the light one's height. */

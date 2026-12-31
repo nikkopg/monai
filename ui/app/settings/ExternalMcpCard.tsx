@@ -237,7 +237,7 @@ export default function ExternalMcpCard() {
         </div>
         {s.transport === "stdio" && (
           <div style={{ marginTop: 4 }}>
-            <UnpinnedWarning command={s.command ?? ""} args={s.args} />
+            <UnpinnedWarning args={s.args} />
           </div>
         )}
         {rowErr[slug] && (

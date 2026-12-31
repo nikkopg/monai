@@ -20,14 +20,11 @@ export type AccountBalance = {
   // Phase 43 payload: a USD row carries its native balance and rate; current_balance
   // (the IDR value) is null when no rate is within range.
   current_balance: number | null;
-  period_net: number | null;
   currency?: string;
   native_balance?: number;
   fx_rate?: number | null;
   fx_as_of?: string | null;
   fx_stale?: boolean;
-  fx_note?: string | null;
-  period_net_unconverted?: boolean;
 };
 
 // Decimal fields can arrive as JSON strings, so they are coerced with toNum.

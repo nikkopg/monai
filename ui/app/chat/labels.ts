@@ -2,25 +2,10 @@
 // backend tool docstrings (those are the model's prompt). Pure module, like
 // errors.ts, so it is unit-testable without a browser.
 
+// Only names whose label differs from humanize(name).
 export const TOOL_LABELS: Record<string, string> = {
-  spending_total: "Spending total",
-  income_total: "Income total",
-  net_total: "Net total",
-  spending_by_category: "Spending by category",
-  spending_in_category: "Spending in category",
   spending_before_after_purchase: "Spending around a purchase",
-  transaction_count: "Transaction count",
-  largest_transactions: "Largest transactions",
-  average_daily_spending: "Average daily spending",
-  monthly_trend: "Monthly trend",
-  compare_periods: "Compare periods",
-  recurring_charges: "Recurring charges",
-  account_balances: "Account balances",
-  net_worth: "Net worth",
   list_categories: "Category list",
-  find_transactions: "Find transactions",
-  find_platforms: "Find platforms",
-  find_accounts: "Find accounts",
   read_attachment: "Read attached file",
   propose_statement_rows: "Propose file rows",
 };
@@ -35,17 +20,10 @@ export function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? humanize(name);
 }
 
+// Only args whose label differs from humanize(key).
 export const ARG_LABELS: Record<string, string> = {
-  period: "Period",
   start_date: "From",
   end_date: "To",
-  category: "Category",
-  kind: "Kind",
-  limit: "Limit",
-  months: "Months",
-  merchant: "Merchant",
-  ticker: "Ticker",
-  name: "Name",
   period_a: "First period",
   period_b: "Second period",
   window_days: "Window (days)",

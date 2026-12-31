@@ -35,7 +35,6 @@ def test_env_defaults_and_floors():
 
 def test_ollama_gets_explicit_num_ctx(monkeypatch):
     monkeypatch.setattr(Settings, "_llm", Settings._llm)
-    monkeypatch.setattr(Settings, "_embed_model", Settings._embed_model)
     monkeypatch.setattr(config, "OLLAMA_NUM_CTX", 12345)
     config.configure_llm({})
     assert Settings.llm.context_window == 12345

@@ -557,19 +557,9 @@ class NetWorthHistoryRowOut(BaseModel):
 
 
 class NetWorthHistoryResponse(BaseModel):
-    """GET /cashflow/networth-history payload (NWH-02); preserves the
-    four-key envelope both reconstruction engines return.
-
-    `liquid_drift_estimate` is the anchor-day residual (23.1 D-06): the sum
-    of each anchored liquid account's positive residual, an upper bound on
-    how far the months before an anchor may be overstated by recovered
-    corrections. It is null when no
-    live liquid account has an anchor."""
+    """GET /cashflow/networth-history payload (NWH-02)."""
 
     rows: list[NetWorthHistoryRowOut]
-    honest_months: list[str]
-    gap_summary: dict[str, int]
-    liquid_drift_estimate: MoneyDecimal | None = None
     notes: list[str] = []  # D-18: one sentence per account that stopped being shared with the viewer
 
 
@@ -634,23 +624,9 @@ class CategoryNode(BaseModel):
 CategoryNode.model_rebuild()
 
 
-class CategoryRenameRequest(BaseModel):
-    old_name: str
-    new_name: str
-
-
 class CategoryMergeRequest(BaseModel):
     from_name: str
     into_name: str
-
-
-class AffectedCountResponse(BaseModel):
-    """Response shape for the category affected-count read and rename/merge
-    responses, so the UI can show the count actually applied (D-09).
-    """
-
-    category: str
-    affected_count: int
 
 
 class QueryRequest(BaseModel):

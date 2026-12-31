@@ -14,7 +14,7 @@ class method; a nested function belongs to its enclosing unit) that
 What clears it: a scope marker in the same unit, an ALLOW entry (a read that must see every
 row, with the reason) or a PENDING entry (a write another phase scopes). A marker is an
 attribute of `scope` or a name imported from it among VISIBLE_ACCOUNT_IDS, OWNED_PLATFORM_IDS,
-OWNED_ACCOUNT_IDS, uid_params, visible_account_ids, owned_platform_ids, owned_account_ids,
+uid_params, visible_account_ids, owned_platform_ids, owned_account_ids,
 resolve_writable_account, proposal_audience, current_user_id, or any name starting require_; or the literal
 `:uid` inside a string constant of the unit. Setting a user (scope.as_user, CURRENT_USER_ID) is
 not scoping a read, so it is not a marker.
@@ -49,7 +49,7 @@ OWNED_MODELS = frozenset({
     "PortfolioValueHistory", "Thread", "Message", "Attachment", "Proposal", "PriceCache",
 })
 MARKERS = frozenset({
-    "VISIBLE_ACCOUNT_IDS", "OWNED_PLATFORM_IDS", "OWNED_ACCOUNT_IDS", "uid_params", "visible_account_ids",
+    "VISIBLE_ACCOUNT_IDS", "OWNED_PLATFORM_IDS", "uid_params", "visible_account_ids",
     "owned_platform_ids", "owned_account_ids", "resolve_writable_account", "proposal_audience", "current_user_id",
 })
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE")
@@ -78,7 +78,6 @@ ALLOW: dict = {
     ("chat_tools.py", "_load"): "derives through the thread already checked at turn start",
     ("chat_tools.py", "read_attachment"): "id-derived: the account comes from an attachment of the checked thread",
     ("main.py", "delete_account"): "id-derived: _require_deletable_account loads it through scope.require_owned_account first",
-    ("main.py", "category_affected_count"): "admin-only via Depends(require_admin): counts every user's transactions in the one category tree (D-19)",
     ("main.py", "delete_category"): "category-in-use guard stays global (a category is one household tree)",
     ("scope.py", "visible_account_ids"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "owned_account_ids"): "the scope helper itself: this function is the scoping marker",
@@ -88,7 +87,6 @@ ALLOW: dict = {
     ("scope.py", "require_transaction"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_holding"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_portfolio_event"): "the scope helper itself: this function is the scoping marker",
-    ("scope.py", "require_attachment"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "_proposal_scope_ids"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "require_proposal"): "the scope helper itself: this function is the scoping marker",
     ("main.py", "_closed_out"): "id-derived: the record came through scope.require_closed_position, its platform is the caller's",
@@ -97,14 +95,11 @@ ALLOW: dict = {
     ("writes.py", "_check_position_target"): "id-derived: the platform came through scope.require_platform",
     ("writes.py", "_refuse_oversell"): "id-derived: the event was just written on a platform loaded through scope.require_platform",
     ("writes.py", "_ledger_negative"): "id-derived: the platform came from an event loaded through scope.require_portfolio_event",
-    ("writes.py", "close_position_if_flat"): "id-derived: the platform came through scope.require_platform (or the hand-run close script, which acts as the admin)",
+    ("writes.py", "close_position_if_flat"): "id-derived: the platform came through scope.require_platform",
     ("writes.py", "apply_edit_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "apply_delete_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "holding_delete_refusal"): "id-derived: the holding was loaded through scope.require_holding by every caller",
-    ("parity_047.py", "*"): "hand-run read-only parity script, all rows, acts as the admin",
     ("convert_platform_to_usd.py", "*"): "hand-run script, all rows, acts as the admin",
-    ("backfill_coin_fees.py", "*"): "hand-run script, all rows, acts as the admin",
-    ("close_zero_positions.py", "*"): "hand-run script, all rows, acts as the admin",
 }
 
 # ---------------------------------------------------------------------------
@@ -268,7 +263,6 @@ def test_guard_flags_an_unscoped_read():
     assert flagged("def r(db):\n    return db.query(Account).filter(Account.id.in_(scope.visible_account_ids()))") == []
     assert flagged("def r(db, x):\n    scope.require_account(db, x)\n    return db.get(Account, x)") == []
     assert flagged("def r(db, x):\n    scope.resolve_writable_account(db, x)\n    return db.get(Account, x)") == []
-    assert flagged("def r(db, x):\n    return db.get(Account, x) and scope.OWNED_ACCOUNT_IDS") == []
 
 
 def test_allow_and_pending_entries_are_live():

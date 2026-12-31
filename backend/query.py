@@ -18,10 +18,10 @@ Public surface:
                                            serializes it. Every failure is a
                                            typed `error` event, never an answer.
   subscribe(run, *, redact=False)       — replay a run's buffered events, then follow
-                                           live ones until [DONE]; the detached
+                                           live ones until [DONE] (the POST
+                                           /query-stream response body); the detached
                                            pump (chat_service) fills the buffer
-  run_stream(run)                       — the POST /query-stream response body: a subscriber
-  start_run(key) / find_run(id)         — one-run-per-conversation registry (CHAT_KEY)
+  start_run(key) / find_run(id)         — one-run-per-conversation registry
   stop_run(run) -> list[str]            — halt the run, reject its pending chat proposals
   classify_error(exc) -> str            — duck-typed provider failure -> code
   Run                                   — dataclass: one in-flight chat run
@@ -163,10 +163,9 @@ def _today() -> datetime.date:
 def _get_llm():
     global _llm
     if _llm is None:
-        # Rebuild from the effective settings (Settings page over env), as PUT
-        # /settings does; a bare configure_llm() here silently dropped the
-        # override after every reset_engine(), so the attach locality notice
-        # (which reads the same settings) could name a model chat wasn't using.
+        # Build from the effective settings (Settings page over env): with a bare
+        # configure_llm() the attach locality notice (which reads the same
+        # settings) could name a model chat wasn't using.
         from backend.db import get_session_sync
         from backend.settings import get_effective_settings
         with get_session_sync() as db:
@@ -385,7 +384,7 @@ def _get_agent_workflow(tool_names: frozenset[str] | None = None):
     eff = _effective_skills(names)
     fp = skills.fingerprint(eff) if eff else ""
     # A new calendar day rebuilds the workflow so the prompt's TODAY never
-    # goes stale on a day with no writes (AGENT-05).
+    # goes stale (AGENT-05).
     cached = _agent_workflows.get(names)
     if cached is None or cached[0] != today or cached[2] != fp:
         cached = (today, _build_agent_workflow(names, eff), fp)
@@ -464,9 +463,6 @@ class Run:
 
     key: str = "chat"
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    started_at: datetime.datetime = field(
-        default_factory=lambda: datetime.datetime.now(datetime.timezone.utc)
-    )
     proposal_ids: list[str] = field(default_factory=list)
     handler: Any = None
     task: asyncio.Task | None = None
@@ -475,7 +471,7 @@ class Run:
     wake: asyncio.Event = field(default_factory=asyncio.Event)  # swapped on every push
     done: bool = False  # the pump finished and [DONE] is the last event
     pump: asyncio.Task | None = None  # strong ref: asyncio keeps only weak ones (Pitfall 2)
-    # Set by chat_service.start_turn; None for thread-less runs (D-11).
+    # Set by chat_service.start_turn, right after start_run (D-11).
     thread_id: uuid.UUID | None = None
     user_id: int | None = None  # the owner: find_run matches it, so a run id is no capability (D-13)
     user_message_id: uuid.UUID | None = None
@@ -965,8 +961,6 @@ async def agent_stream(
 # Run registry — one run per conversation (D-16), Stop and disconnect cleanup
 # ---------------------------------------------------------------------------
 
-CHAT_KEY = "chat"  # Phase 36 re-keys this to the thread id; nothing else changes
-
 # ponytail: in-process registry, valid only because uvicorn runs a single
 # worker (entrypoint.sh). Upgrade to a DB or Redis lock if that ever changes.
 _ACTIVE: dict[str, Run] = {}
@@ -1023,14 +1017,12 @@ def reject_run_proposals(run: Run) -> list[str]:
     only, transition, commit, no audit row (D-08). Rows are matched by
     recorded id or by turn id (the run id, stamped by tools.CURRENT_TURN_ID, so
     it also catches a propose tool that finished in its executor thread after
-    the cancel, D-08a). The created-since-start sweep is only a fallback for
-    legacy rows without a turn id, and only for thread-less runs: runs are per
-    thread, so a sweep on a thread run would reject another thread's
+    the cancel, D-08a), never by time, which would reject another thread's
     proposals (Pitfall 7, WR-05). MCP-channel rows
     are never touched. Already-rejected rows are reported too, so a cancel
     racing an earlier sweep still answers with the full set (Pitfall 2).
     """
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import or_, select
 
     from backend.db import get_session_sync
     from backend.models import Proposal
@@ -1043,16 +1035,9 @@ def reject_run_proposals(run: Run) -> list[str]:
         except ValueError:
             continue
     with get_session_sync() as db:
-        clauses = [Proposal.id.in_(ids), Proposal.turn_id == uuid.UUID(run.id)]
-        if run.thread_id is None:  # WR-05: a thread run never sweeps by time window
-            clauses.append(and_(
-                Proposal.turn_id.is_(None),
-                Proposal.channel == "chat",
-                Proposal.created_at >= run.started_at,
-            ))
         rows = db.execute(
             select(Proposal)
-            .where(or_(*clauses))
+            .where(or_(Proposal.id.in_(ids), Proposal.turn_id == uuid.UUID(run.id)))
             .order_by(Proposal.id)  # fixed lock order: Stop and disconnect cannot deadlock
             .with_for_update()
         ).scalars().all()
@@ -1165,21 +1150,12 @@ async def subscribe(run: Run, *, redact: bool = False, ping_interval: float = 15
             yield ": ping\n\n"
 
 
-async def run_stream(run: Run):
-    """SSE response body of a launched run: a subscriber, not the owner (D-05).
-
-    Emitting the `run` (and `thread`) events is the launcher's job (D-07a).
-    """
-    async for chunk in subscribe(run):
-        yield chunk
-
-
 # ---------------------------------------------------------------------------
-# Cache invalidation — called from main.py after writes
+# Cache invalidation — called from PUT /settings when the model changes
 # ---------------------------------------------------------------------------
 
 def reset_engine() -> None:
-    """Clear the LLM and every cached agent workflow (called after writes)."""
+    """Clear the LLM and every cached agent workflow (a new model was saved)."""
     global _llm
     _llm = None
     _agent_workflows.clear()

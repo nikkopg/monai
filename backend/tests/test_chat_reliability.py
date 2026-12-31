@@ -33,6 +33,7 @@ import datetime
 import json
 import logging
 import time
+import uuid
 
 import pytest
 from sqlalchemy import text
@@ -478,11 +479,11 @@ def _audit_count() -> int:
         db.close()
 
 
-async def test_run_stream_first_event_is_run(monkeypatch):
-    from backend.query import CHAT_KEY, start_run
+async def test_first_event_is_run(monkeypatch):
+    from backend.query import start_run
 
     _install_stub_workflow(monkeypatch, StubLLM(mode="ok"))
-    run = start_run(CHAT_KEY)
+    run = start_run("chat")
 
     lines = await _collect(stream_bare(run, "synthetic question"))
     payloads = _payloads(lines)
@@ -493,11 +494,11 @@ async def test_run_stream_first_event_is_run(monkeypatch):
 
 
 def test_start_run_refuses_second_active_run():
-    from backend.query import CHAT_KEY, start_run
+    from backend.query import start_run
 
-    first = start_run(CHAT_KEY)
+    first = start_run("chat")
     assert first is not None
-    assert start_run(CHAT_KEY) is None
+    assert start_run("chat") is None
 
 
 @pytest.mark.parametrize("exit_path", ["answer", "error", "cancel", "disconnect"])
@@ -508,7 +509,7 @@ async def test_registry_released_on_every_exit(monkeypatch, exit_path):
 
     mode = {"answer": "ok", "error": "429"}.get(exit_path, "hang")
     _install_stub_workflow(monkeypatch, StubLLM(mode=mode))
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
 
     if exit_path in ("answer", "error"):
         await _collect(stream_bare(run, "q"))
@@ -528,22 +529,22 @@ async def test_registry_released_on_every_exit(monkeypatch, exit_path):
             tg.start_soon(consume)
 
         # D-06: a disconnect only detaches the subscriber. The run lives on.
-        assert q._ACTIVE[q.CHAT_KEY] is run
+        assert q._ACTIVE["chat"] is run
         assert not run.handler.is_done()
         await q.stop_run(run)
 
     await run.pump
 
-    assert q.CHAT_KEY not in q._ACTIVE
-    assert q._LAST[q.CHAT_KEY] is run
-    assert q.start_run(q.CHAT_KEY) is not None
+    assert "chat" not in q._ACTIVE
+    assert q._LAST["chat"] is run
+    assert q.start_run("chat") is not None
 
 
 async def test_cancel_mid_run_ends_workflow(monkeypatch):
     import backend.query as q
 
     _install_stub_workflow(monkeypatch, StubLLM(mode="hang"))
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     lines: list[str] = []
     async for line in stream_bare(run, "q"):
         lines.append(line)
@@ -563,7 +564,7 @@ async def test_disconnect_detaches_and_keeps_proposals_pending(monkeypatch):
     import backend.query as q
 
     _install_stub_workflow(monkeypatch, StubLLM(mode="hang"))
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     pid, _ = _seed_proposal()
     run.proposal_ids.append(pid)
 
@@ -577,22 +578,22 @@ async def test_disconnect_detaches_and_keeps_proposals_pending(monkeypatch):
 
     assert _status_of(pid) == "pending"
     assert not run.handler.is_done()
-    assert q._ACTIVE[q.CHAT_KEY] is run
+    assert q._ACTIVE["chat"] is run
 
     await q.stop_run(run)  # only Stop cancels and rejects
     await run.pump
 
     assert _status_of(pid) == "rejected"
     assert run.handler.is_done()
-    assert q.CHAT_KEY not in q._ACTIVE
+    assert "chat" not in q._ACTIVE
 
 
 def test_reject_run_proposals_scope():
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     a, _ = _seed_proposal()
-    b, _ = _seed_proposal()  # not recorded: caught by the created-since-start sweep
+    b, _ = _seed_proposal(turn_id=uuid.UUID(run.id))  # not recorded: caught by its turn id
     c, _ = _seed_proposal(channel="mcp")
     run.proposal_ids.append(a)
     before = _audit_count()
@@ -609,23 +610,23 @@ async def test_stopped_run_sweeps_again_for_late_propose():
     """WR-01: a propose_* that commits after Stop's sweep is rejected at cleanup."""
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     await q.stop_run(run)  # the sweep finds nothing yet
-    late, _ = _seed_proposal()  # the tool thread commits after the sweep
+    late, _ = _seed_proposal(turn_id=uuid.UUID(run.id))  # the tool thread commits after the sweep
     assert _status_of(late) == "pending"
 
     await q.finish_run(run)  # the pump's terminal step after a clean end
 
     assert _status_of(late) == "rejected"
     assert run.done and run.events[-1] == "data: [DONE]\n\n"
-    assert q.CHAT_KEY not in q._ACTIVE
+    assert "chat" not in q._ACTIVE
 
 
 async def test_completed_unstopped_run_does_not_sweep():
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
-    other, _ = _seed_proposal()  # delivered proposal must stay approvable
+    run = q.start_run("chat")
+    other, _ = _seed_proposal(turn_id=uuid.UUID(run.id))  # delivered proposal must stay approvable
     await q.finish_run(run)
 
     assert _status_of(other) == "pending"
@@ -683,9 +684,9 @@ def test_second_run_returns_409(client, api_key, monkeypatch):
 def test_cancel_route_rejects_pending(client, api_key):
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     a, _ = _seed_proposal()
-    b, _ = _seed_proposal()
+    b, _ = _seed_proposal(turn_id=uuid.UUID(run.id))
     c, _ = _seed_proposal(channel="mcp")
     run.proposal_ids.append(a)
     before = _audit_count()
@@ -699,8 +700,6 @@ def test_cancel_route_rejects_pending(client, api_key):
 
 
 def test_cancel_unknown_run_404(client, api_key):
-    import uuid
-
     resp = client.post(
         f"/query-stream/{uuid.uuid4()}/cancel", headers={"MONAI_API_KEY": api_key}
     )
@@ -711,7 +710,7 @@ def test_cancel_unknown_run_404(client, api_key):
 def test_cancel_after_completion_still_rejects(client, api_key):
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     a, _ = _seed_proposal()
     run.proposal_ids.append(a)
     q.release_run(run)  # now the last-finished run
@@ -726,7 +725,7 @@ def test_cancel_after_completion_still_rejects(client, api_key):
 def test_cancel_returns_rejected_ids_even_if_an_earlier_sweep_ran(client, api_key):
     import backend.query as q
 
-    run = q.start_run(q.CHAT_KEY)
+    run = q.start_run("chat")
     a, _ = _seed_proposal()
     run.proposal_ids.append(a)
     q.reject_run_proposals(run)  # an earlier sweep (the pump's or Stop's) got there first
@@ -737,8 +736,8 @@ def test_cancel_returns_rejected_ids_even_if_an_earlier_sweep_ran(client, api_ke
 def test_cancel_route_unknown_after_next_run(client, api_key):
     import backend.query as q
 
-    first = q.start_run(q.CHAT_KEY)
+    first = q.start_run("chat")
     q.release_run(first)
-    assert q.start_run(q.CHAT_KEY) is not None  # clears the last-finished slot
+    assert q.start_run("chat") is not None  # clears the last-finished slot
 
     assert _cancel(client, api_key, first).status_code == 404

@@ -158,11 +158,6 @@ def infer_decimal_sep_with_evidence(values, default: str = ",") -> tuple[str, st
     return ("." if votes["."] > votes[","] else ","), "values"
 
 
-def infer_decimal_sep(values) -> str:
-    """The decimal separator only; see infer_decimal_sep_with_evidence."""
-    return infer_decimal_sep_with_evidence(values)[0]
-
-
 def parse_amount(raw: str, decimal_sep: str = ",") -> Decimal:
     """Exact Decimal from a printed amount; ValueError on anything irregular.
 

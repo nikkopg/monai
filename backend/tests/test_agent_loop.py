@@ -459,7 +459,7 @@ async def test_dedupe_one_row(monkeypatch, cleanup):
     _install_stub_workflow(monkeypatch, llm)
     run = await chat_service.start_turn("ZZ add it", None)
     cleanup.append(run.thread_id)
-    payloads = _payloads(await _collect(q.run_stream(run)))
+    payloads = _payloads(await _collect(q.subscribe(run)))
 
     rows = _proposal_rows(uuid.UUID(run.id))
     assert len(rows) == 1
@@ -491,7 +491,7 @@ async def test_proposal_order_matches_creation_order(monkeypatch, cleanup):
     _install_stub_workflow(monkeypatch, llm, extra_tools={"seed_with": seed_with})
     run = await chat_service.start_turn("ZZ add three", None)
     cleanup.append(run.thread_id)
-    payloads = _payloads(await _collect(q.run_stream(run)))
+    payloads = _payloads(await _collect(q.subscribe(run)))
 
     rows = _proposal_rows(uuid.UUID(run.id))
     db_ids = [str(r.id) for r in rows]
@@ -621,7 +621,7 @@ async def test_tail_reminder_never_streamed_or_persisted(monkeypatch, cleanup):
     question = "ZZ persisted reminder"
     run = await chat_service.start_turn(question, None)
     cleanup.append(run.thread_id)
-    lines = await _collect(q.run_stream(run))
+    lines = await _collect(q.subscribe(run))
     _assert_tail_last(llm, 3)
     assert not any(first in line for line in lines)
     db = SessionLocal()

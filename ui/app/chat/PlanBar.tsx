@@ -49,8 +49,6 @@ export default function PlanBar({
     return () => clearInterval(t);
   }, [proposals]);
 
-  if (n < 2) return null;
-
   async function approveAll() {
     onRunning(true);
     setStatus("");

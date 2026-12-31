@@ -68,7 +68,7 @@ async def _turn_as(w, viewer, question):
     """One real turn asked by `viewer`; (SSE payloads, proposal rows the turn made)."""
     with scope.as_user(w.uid[viewer]):
         run = await chat_service.start_turn(question, None)
-        events = _payloads(await _collect(q.run_stream(run)))
+        events = _payloads(await _collect(q.subscribe(run)))
         await run.pump
     with engine.connect() as c:
         made = [dict(r._mapping) for r in c.execute(

@@ -38,7 +38,7 @@ data without your say-so.
 ## Technology Stack
 
 ## Languages
-- Python 3.12 (Docker runtime) / 3.14 (host dev) — backend API and AI query layer (`backend/`, `poc/`)
+- Python 3.12 (Docker runtime) / 3.14 (host dev) — backend API and AI query layer (`backend/`)
 - TypeScript 5.6.3 — Next.js frontend (`ui/`)
 - SQL (PostgreSQL dialect) — hand-written query tools and views (`backend/db.py`, `backend/tools.py`)
 ## Runtime
@@ -52,18 +52,16 @@ data without your say-so.
 - Uvicorn (standard extras) >=0.27.0 — ASGI server, port 8001
 - Next.js 14.2.15 — React SSR/SPA (`ui/`)
 - React 18.3.1 — UI rendering (`ui/app/page.tsx`, `ui/app/layout.tsx`)
-- LlamaIndex Core >=0.10.0 — LLM abstraction layer (`backend/query.py`, `poc/query.py`)
+- LlamaIndex Core >=0.10.0 — LLM abstraction layer (`backend/query.py`)
 - LlamaIndex Ollama LLM >=0.1.0 — local model integration
-- LlamaIndex Ollama Embeddings >=0.1.0 — local embeddings
 - SQLAlchemy >=2.0.0 — ORM and query builder (`backend/db.py`, `backend/models.py`)
 - psycopg[binary] >=3.1.0 — PostgreSQL driver (psycopg3)
-- Streamlit >=1.30.0 — PoC interactive UI (`poc/app.py`)
 - pytest >=8.0.0 — test runner
 - Node.js multi-stage Docker build for frontend (`ui/Dockerfile`)
 - Docker Compose — full stack orchestration (`docker-compose.yml`)
 ## Key Dependencies
 - `fastapi` >=0.110.0 — all API endpoints depend on it
-- `llama-index-core` >=0.10.0 — LLM routing and Settings singleton used across backend and PoC
+- `llama-index-core` >=0.10.0 — LLM routing and Settings singleton used across the backend
 - `sqlalchemy` >=2.0.0 — all DB access uses SQLAlchemy ORM + engine
 - `psycopg[binary]` >=3.1.0 — psycopg3 required for `postgresql+psycopg://` connection strings
 - `python-multipart` >=0.0.9 — required for FastAPI file upload (`POST /import`)
@@ -73,7 +71,6 @@ data without your say-so.
 ## Configuration
 - `DATABASE_URL` — PostgreSQL connection string (default: `postgresql+psycopg://monai:monai@localhost:5434/monai`)
 - `OLLAMA_MODEL` — default `gemma4:31b-cloud`
-- `OLLAMA_EMBED_MODEL` — default `gemma4:31b-cloud`
 - `OLLAMA_BASE_URL` — default `http://localhost:11434`
 - `MONAI_API` — Next.js backend proxy target (default: `http://127.0.0.1:8001`)
 - `ui/tsconfig.json` — TypeScript config
@@ -139,7 +136,6 @@ data without your say-so.
 ## Architecture
 
 ## Overview
-- `poc/` — **Approach A** (throwaway): Python + SQLite + Streamlit + LlamaIndex
 - `backend/` + `ui/` — **Approach C** (production vertical slice): FastAPI +
 ## Architectural Pattern
 ```
@@ -147,13 +143,13 @@ data without your say-so.
 ## Layers
 | Layer | Files | Responsibility |
 |-------|-------|----------------|
-| HTTP / API | `backend/main.py` | Endpoints, dependency injection, error mapping (`ValueError`→422, generic→500), CORS |
+| HTTP / API | `backend/main.py` | Endpoints, dependency injection, error mapping (`ValueError`→422, generic→500) |
 | Schemas (DTO) | `backend/schemas.py` | Pydantic request/response models (`*Create`, `*Out`, `*Request`, `*Response`) |
 | AI query | `backend/query.py` | LLM routes question → `{tool, args}` JSON; executes + formats |
 | Tools (domain) | `backend/tools.py` | 33 parameterized tools in `TOOLS` (18 reads, snapshotted as `READ_TOOL_NAMES`, then 15 confirm-before-write tools); period resolution; answer formatting |
 | Persistence | `backend/db.py`, `backend/models.py` | SQLAlchemy engine/session, ORM models, schema + `date_helpers` view bootstrap |
 | Import | `backend/importer.py` | Wallet CSV parse, currency validation, bulk insert |
-| Config | `backend/config.py` | `DATABASE_URL`; multi-provider LLM setup via `Settings` |
+| Config | `backend/config.py` | `DATABASE_URL`; Ollama LLM setup via `Settings` |
 | Frontend | `ui/app/{cashflow,records,investments,chat,inbox,settings}/`, `ui/app/layout.tsx` | Multi-page Next.js App Router client; `/` redirects to `/cashflow`; `/api/*` proxied to the backend |
 ## The Tool Router (key architectural decision)
 ## Data Flow
@@ -165,14 +161,12 @@ data without your say-so.
 ## Entry Points
 - **Backend API:** `backend/main.py:app` (FastAPI). Dev:
 - **Frontend:** `ui/app/page.tsx` (Next.js App Router, `"use client"`). Dev:
-- **PoC (throwaway):** `poc/app.py` (Streamlit), `poc/load.py` (CLI loader).
 - **Containers:** `docker compose up -d --build` → db (:5434), backend (:8001),
 ## State & Caching
 - The LLM client is a module-level singleton (`_llm` in `backend/query.py`).
 - DB sessions are per-request via the `get_session()` FastAPI dependency
 ## Anti-patterns / Notable Deviations
 - **Lazy imports inside handlers** — `from backend.query import ask/reset_engine`
-- **Two divergent CSV parsers** — `backend/importer.py` (production, in-memory
 - **Broad `except Exception`** in `/query` and `ask()` — intentional, to convert
 <!-- GSD:architecture-end -->
 

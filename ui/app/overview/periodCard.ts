@@ -22,7 +22,6 @@ export type PeriodWindow = {
   short: string; // the chart label under a bar: "Nov", "9 Nov", "2026"
   span: string;
   prevSpan: string;
-  inProgress: boolean;
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -98,7 +97,6 @@ export function periodWindow(kind: PeriodKind, offset: number, today: Date): Per
     short,
     span: fmtSpan(start, end, ref),
     prevSpan: fmtSpan(prevStart, prevEnd, ref),
-    inProgress,
   };
 }
 

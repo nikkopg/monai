@@ -1585,7 +1585,6 @@ function ChatInner() {
           <ProposalCard
             key={p.id}
             proposal={p}
-            liveStatus={p.liveStatus}
             inCancelledMessage={m.status === "cancelled"}
             locked={bulk?.msgId === m.id && bulk.running}
             externalError={bulk?.msgId === m.id && bulk.failed?.id === p.id ? bulk.failed.text : null}

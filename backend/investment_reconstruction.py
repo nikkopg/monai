@@ -77,6 +77,7 @@ from sqlalchemy.orm import Session
 
 from backend import fx, scope
 from backend.db import SessionLocal
+from backend.reconstruction import _EARLIEST_LIQUID_TX_SQL as _LEDGER_FLOOR_SQL, _MONTH_SQL, _SOURCE
 
 # All money/quantity arithmetic below uses Decimal, never float -- matching
 # the Numeric(28,8) quantity / Numeric(18,2) money column precision.
@@ -99,17 +100,6 @@ INVESTMENT_GAP_REASONS = (
     "negative_running_quantity",
     "no_snapshot_for_month",
     "snapshot_missing_position",
-)
-
-# Copied byte-identical from backend/reconstruction.py -- a pure date-range
-# generator, no reason to fork it.
-_MONTH_SQL = (
-    "SELECT to_char(m, 'YYYY-MM') AS month, "
-    "(m + interval '1 month')::date AS end_excl "
-    "FROM generate_series("
-    "date_trunc('month', CURRENT_DATE) - ((:months - 1) || ' months')::interval, "
-    "date_trunc('month', CURRENT_DATE), interval '1 month') AS m "
-    "ORDER BY m"
 )
 
 _SYNTHETIC_EVENT_IDS_SQL = (
@@ -280,11 +270,6 @@ def reconstructed_investment_by_month(months: int = 72, *, db: Session | None = 
 
 _SNAPSHOT_FLOOR_SQL = "SELECT MIN(snapshot_date) FROM portfolio_value_history WHERE owner_user_id = :uid"
 
-# Copied byte-identical from backend/reconstruction.py's `_SOURCE` -- this
-# module's static import scan forbids importing that module, so the shared
-# literal is redeclared here (same convention as `_MONTH_SQL` above).
-_SOURCE = "corrections_260620"
-
 # The dropped Wallet account's label, spelled exactly as stored in
 # `net_worth_corrections.orig_account`.
 _DEPOSITS_LABEL = "Investements"
@@ -305,14 +290,6 @@ _DEPOSITS_SQL = (
 _DEPOSITS_HISTORY_SQL = (
     "SELECT EXISTS (SELECT 1 FROM net_worth_corrections "
     "WHERE source = :source AND orig_account = :label AND owner_user_id = :uid)"
-)
-
-# Copied byte-identical from backend/reconstruction.py's
-# `_EARLIEST_LIQUID_TX_SQL` -- same import-scan restriction as `_SOURCE`
-# above.
-_LEDGER_FLOOR_SQL = (
-    "SELECT MIN(t.date)::date FROM transactions t "
-    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 # Newest first: the month uses its latest COMPLETE snapshot day, so one partial
@@ -427,8 +404,7 @@ def _honesty(
 
 def monthly_investment_series(months: int = 72, *, db: Session | None = None) -> dict:
     """The Phase 20-shaped envelope for the investment side (D-05): the same
-    four keys (`tool`, `rows`, `honest_months`, `gap_summary`) as
-    `monthly_liquid_series`, `rows` keyed by the same `month` strings so
+    `tool` and `rows` keys as `monthly_liquid_series`, `rows` keyed by the same `month` strings so
     Phase 22 can zip the two series.
 
     Real `portfolio_value_history` snapshots are reused VERBATIM for every
@@ -471,8 +447,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
         }
 
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
 
         for raw in raw_rows:
             month = raw["month"]
@@ -513,7 +487,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
                 continue
 
             in_snapshot_regime = snapshot_floor is not None and month_end >= snapshot_floor
@@ -563,7 +536,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
             elif honest and basis == "replay":
                 by_position = raw["replay_by_position"]
                 rows.append(
@@ -579,7 +551,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
             else:
                 rows.append(
                     {
@@ -592,21 +563,11 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": gap_reason,
                     }
                 )
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
 
         return {
             "tool": "reconstructed_investment_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
         }
     finally:
         if owns_db:
             db.close()
-
-
-# This module exposes no FastAPI route, is not registered in
-# backend/tools.py's TOOLS dict, and is not registered as a LlamaIndex
-# FunctionTool in backend/query.py -- same posture as backend/reconstruction.py
-# (D-14). Plan 21-02 composes the honesty-gated public series; Phase 22
-# composes it with the liquid side; Phase 23 renders it.

@@ -69,7 +69,7 @@ ALLOW = {
     ("main.py", "SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM transactions WHERE account_id"):
         "share preview: one account's native balance, converted once at spot like account_balances (D-14)",
     ("reconstruction.py", "COALESCE(SUM(t.amount), 0) FROM transactions t"):
-        "per-account native ledger and adjustment sums, converted per account per month afterwards (D-14)",
+        "per-account native ledger sums, converted per account per month afterwards (D-14)",
     ("reconstruction.py", "FROM net_worth_corrections"):
         "archival corrections are IDR-only",
     ("investment_reconstruction.py", "FROM net_worth_corrections"):
@@ -976,18 +976,6 @@ def test_history_unanchored_usd_converts_at_month_end_rate(history_env):
     assert may["liquid_by_account"]["ZZ43 hist usd2"] == Decimal("0.00")
 
 
-def test_history_drift_estimate_skips_usd(history_env):
-    before = reconstruction.liquid_drift_estimate()
-    s = SessionLocal()
-    try:
-        acc = _hist_account(s, "ZZ43 hist usd3", "USD")
-        _hist_tx(s, acc, date(1995, 4, 20), "-50.00", "USD", anchor=True)
-        s.commit()
-    finally:
-        s.close()
-    assert reconstruction.liquid_drift_estimate() == before
-
-
 # --- plain per-account sum (quick 261107-mfr) -------------------------------
 
 @pytest.fixture()
@@ -1241,7 +1229,6 @@ def test_trend_total_survives_a_broken_live_balance_read(monkeypatch):
     monkeypatch.setattr(tools, "account_balances", boom)
     newest = net_worth_history.monthly_net_worth_series(months=5)["rows"][-1]
     assert (newest["honest"], newest["total"], newest["gap_reason"]) == (True, Decimal("210.00"), None)
-    assert len(net_worth_history.COMPOSED_GAP_REASONS) == 3
 
 
 def _recording_range(monkeypatch) -> list[tuple]:

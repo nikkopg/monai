@@ -8,7 +8,7 @@ import { tokens, card, notice, btnDark } from "../styles";
 import Pills from "../components/Pills";
 import RollingNumber from "../components/RollingNumber";
 import { HideAmountsButton } from "../components/HideAmounts";
-import CategoryDonut from "./charts/CategoryDonut";
+import CategoryDonut, { type CategoryGroup } from "./charts/CategoryDonut";
 import TrendChart, { type ChartPoint } from "./charts/TrendChart";
 import NetWorthTrendChart from "./charts/NetWorthTrendChart";
 import Skeleton, { Bone, DrawLine } from "../components/Skeleton";
@@ -33,19 +33,9 @@ import {
 // GET /cashflow/summary (backend/schemas.py:CashflowSummary, D-08). by_category
 // is a hierarchy rollup (CAT-04, 11-07): each top-level group carries its own
 // identity color/icon plus a subcategory breakdown under children.
-export type CategoryRollupChild = {
-  id: number;
-  name: string;
-  color: string | null;
-  icon: string | null;
-  total: number;
-};
-export type CategoryRollup = CategoryRollupChild & {
-  children: CategoryRollupChild[];
-};
 type CashflowSummary = {
   totals: { income: number; expense: number; net: number };
-  by_category: CategoryRollup[];
+  by_category: CategoryGroup[];
   accounts: AccountBalance[];
   // Phase 43: USD rows with no usable rate are left out of the IDR totals.
   unconverted_count?: number;
@@ -381,7 +371,6 @@ export default function OverviewPage() {
             }}
           >
             <NetWorthTrendChart
-              hero
               header={(change) => (
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 0 10px" }}>

@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
 
-from backend.tests.test_close_zero_positions import (
+from backend.tests.test_migration_021_023 import (
     REPO_ROOT,
     REV_021,
     WIPE,

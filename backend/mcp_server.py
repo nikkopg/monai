@@ -15,7 +15,6 @@ argument-redacting filter is installed at import (D-22).
 """
 
 import functools
-import inspect
 import logging
 
 from fastmcp import FastMCP
@@ -176,16 +175,10 @@ MCP_DESCRIPTIONS: dict[str, str] = {
 def _as_admin(fn):
     """Run a tool as the admin whatever ContextVar the FastMCP task inherited (D-19).
     functools.wraps keeps the signature, so the tool schemas are unchanged; no admin fails closed."""
-    if inspect.iscoroutinefunction(fn):
-        @functools.wraps(fn)
-        async def wrapper(*args, **kwargs):
-            with scope.as_user(users.admin_user_id()):
-                return await fn(*args, **kwargs)
-    else:
-        @functools.wraps(fn)
-        def wrapper(*args, **kwargs):
-            with scope.as_user(users.admin_user_id()):
-                return fn(*args, **kwargs)
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with scope.as_user(users.admin_user_id()):
+            return fn(*args, **kwargs)
     return wrapper
 
 
