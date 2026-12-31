@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
 
-import { tokens } from "../../styles";
+import { chartTooltip, tokens } from "../../styles";
 import { fmtAmount } from "../../lib/money";
 import { topCategories } from "../periodCard";
 
@@ -88,13 +88,7 @@ export default function CategoryDonut({ data }: { data: CategoryGroup[] }) {
               </Pie>
               <Tooltip
                 formatter={(value) => fmt(value)}
-                contentStyle={{
-                  background: tokens.color.card,
-                  border: `1px solid ${tokens.color.border2}`,
-                  borderRadius: 10,
-                  fontSize: "var(--fs-xs, 12px)",
-                  color: tokens.color.text,
-                }}
+                contentStyle={chartTooltip}
               />
             </PieChart>
           </ResponsiveContainer>

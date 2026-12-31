@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens } from "../../styles";
+import { chartTooltip, tokens } from "../../styles";
 import Pills from "../../components/Pills";
 import Skeleton, { DrawLine } from "../../components/Skeleton";
 import HeroChange from "../../components/HeroChange";
@@ -94,11 +94,7 @@ function NetWorthTooltip({
   return (
     <div
       style={{
-        background: tokens.color.card,
-        border: `1px solid ${tokens.color.border2}`,
-        borderRadius: 10,
-        fontSize: "var(--fs-xs, 12px)",
-        color: tokens.color.text,
+        ...chartTooltip,
         padding: "8px 10px",
         lineHeight: 1.5,
       }}

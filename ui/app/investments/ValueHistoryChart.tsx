@@ -9,7 +9,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens } from "../styles";
+import { chartTooltip, tokens } from "../styles";
 import Pills from "../components/Pills";
 import HeroChange from "../components/HeroChange";
 import { useHideAmounts } from "../components/HideAmounts";
@@ -146,13 +146,7 @@ export default function ValueHistoryChart({
                         : fmtPlain(value)
                       : value
                   }
-                  contentStyle={{
-                    background: tokens.color.card,
-                    border: `1px solid ${tokens.color.border2}`,
-                    borderRadius: 10,
-                    fontSize: "var(--fs-xs, 12px)",
-                    color: tokens.color.text,
-                  }}
+                  contentStyle={chartTooltip}
                 />
               )}
               <Line
