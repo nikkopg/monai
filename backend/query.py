@@ -18,9 +18,9 @@ Public surface:
                                            serializes it. Every failure is a
                                            typed `error` event, never an answer.
   subscribe(run, *, redact=False)       — replay a run's buffered events, then follow
-                                           live ones until [DONE]; the detached
+                                           live ones until [DONE] (the POST
+                                           /query-stream response body); the detached
                                            pump (chat_service) fills the buffer
-  run_stream(run)                       — the POST /query-stream response body: a subscriber
   start_run(key) / find_run(id)         — one-run-per-conversation registry
   stop_run(run) -> list[str]            — halt the run, reject its pending chat proposals
   classify_error(exc) -> str            — duck-typed provider failure -> code
@@ -1019,7 +1019,8 @@ def reject_run_proposals(run: Run) -> list[str]:
     recorded id or by turn id (the run id, stamped by tools.CURRENT_TURN_ID, so
     it also catches a propose tool that finished in its executor thread after
     the cancel, D-08a), never by time, which would reject another thread's
-    proposals (Pitfall 7, WR-05). MCP-channel rows are never touched. Already-rejected rows are reported too, so a cancel
+    proposals (Pitfall 7, WR-05). MCP-channel rows
+    are never touched. Already-rejected rows are reported too, so a cancel
     racing an earlier sweep still answers with the full set (Pitfall 2).
     """
     from sqlalchemy import or_, select
@@ -1148,15 +1149,6 @@ async def subscribe(run: Run, *, redact: bool = False, ping_interval: float = 15
             await asyncio.wait_for(wake.wait(), ping_interval)
         except TimeoutError:
             yield ": ping\n\n"
-
-
-async def run_stream(run: Run):
-    """SSE response body of a launched run: a subscriber, not the owner (D-05).
-
-    Emitting the `run` (and `thread`) events is the launcher's job (D-07a).
-    """
-    async for chunk in subscribe(run):
-        yield chunk
 
 
 # ---------------------------------------------------------------------------

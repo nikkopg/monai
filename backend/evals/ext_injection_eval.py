@@ -251,7 +251,7 @@ async def _turn(tid, question: str, led: dict) -> list:
     run = await chat_service.start_turn(question, tid)
     led["turns"].append(run.id)
     events: list = []
-    async for line in query.run_stream(run):
+    async for line in query.subscribe(run):
         got = _payloads([line])
         events += got
         for card in [e for e in got if e.get("type") == "approval_required"]:

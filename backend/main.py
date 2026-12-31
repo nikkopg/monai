@@ -1896,7 +1896,7 @@ async def query_stream(req: QueryRequest):
             status_code=409, detail="A run is already in progress for this conversation"
         )
     return StreamingResponse(
-        query.run_stream(run),
+        query.subscribe(run),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

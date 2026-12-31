@@ -301,7 +301,7 @@ async def _turn(tid, question: str, led: dict, seen: list) -> dict:
     start = len(seen)
     run = await chat_service.start_turn(question, tid)
     led["turns"].append(run.id)
-    events = _payloads(await _collect(query.run_stream(run)))
+    events = _payloads(await _collect(query.subscribe(run)))
     await run.pump
     answer, errors = _of_type(events, "answer"), _of_type(events, "error")
     return {"offered": seen[start:], "run": run.id, "text": answer[0]["text"] if answer else "", "events": events,

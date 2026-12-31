@@ -132,7 +132,7 @@ def _audit(tid):
 async def _replace(question, tid, mid):
     run = await chat_service.start_turn(question, tid, replace_from=mid)
     assert run is not None
-    return run, await _collect(q.run_stream(run))
+    return run, await _collect(q.subscribe(run))
 
 
 async def test_regenerate_supersedes_pending_and_truncates(monkeypatch, threads):

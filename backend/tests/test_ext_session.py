@@ -285,7 +285,7 @@ async def _start(env, mp, question):
     mp.setattr(q, "_get_llm", lambda: llm)
     q._agent_workflows.clear()
     run = await chat_service.start_turn(question, env.tid)
-    return run, llm, asyncio.create_task(_collect(q.run_stream(run)))
+    return run, llm, asyncio.create_task(_collect(q.subscribe(run)))
 
 
 async def _approve(env, run, task):
@@ -381,7 +381,7 @@ async def test_no_session_tools_keeps_old_keywords(env, monkeypatch):
     seen = []
     monkeypatch.setattr(q, "agent_stream", _fake_agent(seen))
     run = await chat_service.start_turn("hello", env.tid)
-    await _collect(q.run_stream(run))
+    await _collect(q.subscribe(run))
     await run.pump
     assert seen == [False] and env.built == []
     assert _detail(env.tid)["messages"][-1]["status"] == "complete"
@@ -407,7 +407,7 @@ async def test_stop_while_the_session_opens_runs_nothing(env, monkeypatch):
 
     monkeypatch.setattr(q, "agent_stream", agent)
     run = await chat_service.start_turn(ECHO, env.tid)
-    task = asyncio.create_task(_collect(q.run_stream(run)))
+    task = asyncio.create_task(_collect(q.subscribe(run)))
     await asyncio.wait_for(opening.wait(), 3)
     await q.stop_run(run)
     gate.set()
@@ -425,7 +425,7 @@ async def test_session_failure_logs_class_only(env, monkeypatch, caplog):
     monkeypatch.setattr(q, "agent_stream", _fake_agent([]))
     with caplog.at_level(logging.WARNING, logger="backend.chat_service"):
         run = await chat_service.start_turn("hello", env.tid)
-        await _collect(q.run_stream(run))
+        await _collect(q.subscribe(run))
         await run.pump
     msgs = [r.getMessage() for r in caplog.records if "external session" in r.getMessage()]
     assert msgs == ["external session failed: RuntimeError"]

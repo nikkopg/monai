@@ -361,7 +361,7 @@ async def _turn(question, thread_id=None, threads=None):
     assert run is not None
     if threads is not None and run.thread_id not in threads:
         threads.append(run.thread_id)
-    lines = await _collect(q.run_stream(run))
+    lines = await _collect(q.subscribe(run))
     return run, lines
 
 
@@ -466,7 +466,7 @@ async def test_stop_persists_cancelled_and_backfills_message_id(monkeypatch, _th
     _install_stub_workflow(monkeypatch, StubLLM(mode="tool_then_hang"))
     run = await chat_service.start_turn("ZZTest stop me")
     _threads.append(run.thread_id)
-    stream = asyncio.create_task(_collect(q.run_stream(run)))
+    stream = asyncio.create_task(_collect(q.subscribe(run)))
     while not run.proposal_ids:
         await asyncio.sleep(0.05)
     await q.stop_run(run)
@@ -507,7 +507,7 @@ async def test_stop_racing_persist_stores_cancelled(monkeypatch, _threads):
     run = await chat_service.start_turn("ZZTest race")
     _threads.append(run.thread_id)
     run.__class__ = FlipRun
-    await _collect(q.run_stream(run))
+    await _collect(q.subscribe(run))
 
     _, asst = _messages(run.thread_id)
     assert asst.status == "cancelled" and asst.content == ""

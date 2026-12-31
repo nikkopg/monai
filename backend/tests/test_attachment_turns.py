@@ -180,7 +180,7 @@ async def test_question_about_a_file_is_answered_from_read_attachment(monkeypatc
     llm = StubLLM(mode="script", script=[[("read_attachment", {"attachment_id": str(a.id)})]], final_text="Two rows.")
     _install_stub_workflow(monkeypatch, llm, extra_tools=chat_tools.CHAT_ONLY_TOOLS)
     run = await chat_service.start_turn(READ_Q, t.id, None, [a.id])
-    ev = _payloads(await _collect(q.run_stream(run)))
+    ev = _payloads(await _collect(q.subscribe(run)))
     steps = [e for e in _of_type(ev, "tool_result") if e["step"]["tool"] == "read_attachment"]
     assert steps and SECRET in json.dumps(steps[0]["step"]["result"]) and "untrusted_document" in json.dumps(steps[0]["step"]["result"])
     assert _of_type(ev, "answer")[0]["text"] == "Two rows."
@@ -196,7 +196,7 @@ async def _propose_turn(monkeypatch, tid, aid, tool="propose_statement_rows", ar
     llm = StubLLM(mode="script", script=[[(tool, args if args is not None else {"attachment_id": str(aid)})]])
     _install_stub_workflow(monkeypatch, llm, extra_tools=chat_tools.CHAT_ONLY_TOOLS)
     run = await chat_service.start_turn(MIXED_Q, tid, None, [aid])
-    answer = _of_type(_payloads(await _collect(q.run_stream(run))), "answer")[0]
+    answer = _of_type(_payloads(await _collect(q.subscribe(run))), "answer")[0]
     await run.pump
     return run, answer
 
@@ -227,7 +227,7 @@ async def test_chat_proposal_keeps_its_token(monkeypatch, world):
     llm = StubLLM(mode="script", script=[[("seed_proposal", {})]])
     _install_stub_workflow(monkeypatch, llm)
     run = await chat_service.start_turn("ZZ39 add it", t.id)
-    answer = _of_type(_payloads(await _collect(q.run_stream(run))), "answer")[0]
+    answer = _of_type(_payloads(await _collect(q.subscribe(run))), "answer")[0]
     await run.pump
     p = answer["proposals"][0]
     assert p["channel"] == "chat" and p["token"] and p["payload"]["rows"]
@@ -297,7 +297,7 @@ async def _direct(monkeypatch, question, tid, ids=()):
 
     monkeypatch.setattr(q, "agent_stream", never)
     run = await chat_service.start_turn(question, tid, None, list(ids))
-    events = _payloads(await _collect(q.run_stream(run)))
+    events = _payloads(await _collect(q.subscribe(run)))
     await run.pump
     return run, events
 

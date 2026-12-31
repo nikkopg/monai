@@ -104,7 +104,7 @@ def _sql(stmt, **params):
 async def _turn(tid):
     run = await chat_service.start_turn("ZZ next", tid)
     assert run is not None
-    async for _ in q.run_stream(run):
+    async for _ in q.subscribe(run):
         pass
     await run.pump  # the compaction is scheduled at the end of the pump
     if chat_service._BG:

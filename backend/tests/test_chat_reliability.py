@@ -479,7 +479,7 @@ def _audit_count() -> int:
         db.close()
 
 
-async def test_run_stream_first_event_is_run(monkeypatch):
+async def test_first_event_is_run(monkeypatch):
     from backend.query import start_run
 
     _install_stub_workflow(monkeypatch, StubLLM(mode="ok"))

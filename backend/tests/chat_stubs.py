@@ -405,4 +405,4 @@ def stream_bare(run, question):
     from backend import chat_service, query
 
     chat_service.launch(run, question)
-    return query.run_stream(run)
+    return query.subscribe(run)
