@@ -790,43 +790,29 @@ class RowSkipRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Settings (UI-03, UI-04) — locked enums per app_settings design
+# Settings (UI-03, UI-04)
 # ---------------------------------------------------------------------------
-
-_VALID_PRICE_SOURCES = {"coingecko", "yfinance", "manual"}
 
 
 class SettingsOut(BaseModel):
     """Effective settings response — built from a plain dict
     (get_effective_settings), never from an ORM row, so no from_attributes.
 
-    llm_model and price_data_source are None for non-admins (D-18).
+    llm_model is None for non-admins (D-18).
     """
 
     llm_model: str | None
-    base_currency: str
-    price_data_source: str | None
 
 
 class SettingsUpdate(BaseModel):
     """Partial-update body for PUT /settings — all fields Optional.
 
     A None or blank/empty-string value for any field means "keep existing"
-    (enforced server-side in backend.settings.upsert_settings).
+    (enforced server-side in backend.settings.upsert_settings). Unknown fields,
+    such as an old client's base_currency or price_data_source, are ignored.
     """
 
     llm_model: str | None = None
-    base_currency: str | None = None
-    price_data_source: str | None = None
-
-    @field_validator("price_data_source")
-    @classmethod
-    def _validate_price_data_source(cls, v: str | None) -> str | None:
-        if v and v not in _VALID_PRICE_SOURCES:
-            raise ValueError(
-                f"Invalid price_data_source={v!r}. Valid: {sorted(_VALID_PRICE_SOURCES)}"
-            )
-        return v
 
 
 # ── External MCP servers (Phase 41) ─────────────────────────────────────────

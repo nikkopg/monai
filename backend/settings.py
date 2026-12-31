@@ -1,11 +1,11 @@
 """
-Settings service — DB-backed key/value overrides for the Ollama model and app
-preferences (base currency, price data source), falling back to env defaults
-when no row exists (UI-03, UI-04). Ollama is the only provider (261122-rmp);
-old llm_provider / *_api_key rows in app_settings are ignored.
+Settings service — DB-backed key/value override for the Ollama model, falling back
+to the env default when no row exists (UI-03, UI-04). Ollama is the only
+provider (261122-rmp); old llm_provider / *_api_key / base_currency /
+price_data_source rows in app_settings are ignored.
 
 Setting keys used from app_settings:
-  llm_model, base_currency, price_data_source
+  llm_model
 
 Public API:
   mask_key(raw)                       -> masked bullet-last4 string or None (MCP secrets)
@@ -25,10 +25,8 @@ from backend.models import AppSetting
 # ---------------------------------------------------------------------------
 
 KEY_LLM_MODEL = "llm_model"
-KEY_BASE_CURRENCY = "base_currency"
-KEY_PRICE_DATA_SOURCE = "price_data_source"
 
-ALL_KEYS = (KEY_LLM_MODEL, KEY_BASE_CURRENCY, KEY_PRICE_DATA_SOURCE)
+ALL_KEYS = (KEY_LLM_MODEL,)
 
 
 def mask_key(raw: str | None) -> str | None:
@@ -46,8 +44,6 @@ def get_effective_settings(db: Session) -> dict:
     rows = {row.key: row.value for row in db.query(AppSetting).all()}
     return {
         KEY_LLM_MODEL: rows.get(KEY_LLM_MODEL) or os.getenv("OLLAMA_MODEL", "gemma4:31b-cloud"),
-        KEY_BASE_CURRENCY: rows.get(KEY_BASE_CURRENCY) or "IDR",
-        KEY_PRICE_DATA_SOURCE: rows.get(KEY_PRICE_DATA_SOURCE) or "coingecko",
     }
 
 

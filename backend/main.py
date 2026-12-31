@@ -1597,12 +1597,11 @@ def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)
 def read_settings(db: Session = Depends(get_session), p: users.Principal = Depends(current_user)):
     """Effective settings (DB overrides env defaults). Public — keys masked (UI-03).
 
-    llm_model and price_data_source are null for non-admins (D-18): they are
-    server-wide choices only the admin may see or change; base_currency stays
-    a string for everyone."""
+    llm_model is null for non-admins (D-18): it is a server-wide choice only
+    the admin may see or change."""
     eff = get_effective_settings(db)
     if not p.is_admin:
-        eff = {**eff, "llm_model": None, "price_data_source": None}
+        eff = {**eff, "llm_model": None}
     return eff
 
 
