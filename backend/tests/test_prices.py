@@ -160,7 +160,6 @@ def test_refresh_tolerates_failing_ticker(client, api_key, monkeypatch):
     None); here we assert the endpoint returns 200 with count fields even when
     every fetch 'fails'.
     """
-    import backend.main as main_mod
 
     def _all_fail(db, *, force=False, **_scope):
         return {"refreshed": 0, "skipped": 0, "failed": 3}
@@ -182,27 +181,6 @@ def test_refresh_requires_api_key(client, api_key):
 # ---------------------------------------------------------------------------
 # Quick 260711-rb2: multi-platform dedup — same ticker, two platforms, one fetch
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 
 def test_refresh_dedups_same_ticker_across_platforms(db_session, monkeypatch):
     """Two holdings, same ticker, on different platforms -> the crypto adapter

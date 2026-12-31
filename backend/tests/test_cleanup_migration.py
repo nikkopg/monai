@@ -19,7 +19,6 @@ so this file cannot poison plan 19-03's orphan-count tripwire.
 import datetime
 import importlib.util
 import json
-import sys
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -30,71 +29,17 @@ from sqlalchemy import text
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "013_cleanup_e2e_rows.py"
 )
-REPO_ROOT = MIGRATION_PATH.parents[2]
-
-
-def _ensure_real_alembic_package() -> None:
-    """Bypass this repo's own alembic/ scaffold (see test_category_migration.py
-    for the full rationale) so `from alembic import op` resolves to the real
-    pip-installed package rather than the local versions/ directory."""
-    cached = sys.modules.get("alembic")
-    if cached is not None and hasattr(cached, "op"):
-        return
-    if cached is not None:
-        del sys.modules["alembic"]
-    shadow_init = (REPO_ROOT / "alembic" / "__init__.py").resolve()
-    original_path = list(sys.path)
-    try:
-        sys.path = [
-            p for p in sys.path
-            if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-        ]
-        import alembic  # noqa: F401
-    finally:
-        sys.path = original_path
-    if not hasattr(sys.modules.get("alembic"), "op"):
-        raise ImportError(
-            "could not resolve the installed alembic package (only found this "
-            f"repo's own scaffold at {shadow_init})"
-        )
 
 
 @pytest.fixture(scope="module")
 def migration():
     """Load 013_cleanup_e2e_rows.py standalone via importlib."""
-    _ensure_real_alembic_package()
     spec = importlib.util.spec_from_file_location("migration_013", MIGRATION_PATH)
     if spec is None or spec.loader is None:
         raise ImportError(f"could not load migration spec from {MIGRATION_PATH}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-# ---------------------------------------------------------------------------
-# DB fixtures — skip if Postgres not available (matches test_write_tools.py,
-# test_transfer_retro_pairing.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 # ---------------------------------------------------------------------------

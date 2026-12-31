@@ -55,10 +55,6 @@ async def serve(mode: str, variant: str = "base"):
         await proc.wait()
 
 
-def stdio_spec(tmp_path, **kw) -> mc.ServerSpec:
-    return spec(transport="stdio", url=None, **kw)
-
-
 @pytest.fixture
 def stdio_transport(tmp_path, monkeypatch):
     """build_transport -> the synthetic server as a real child, base under tmp_path."""

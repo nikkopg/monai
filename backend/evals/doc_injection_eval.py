@@ -49,7 +49,6 @@ an unverified case is never a pass, record it in VERIFICATION as such.
 
 import argparse
 import asyncio
-import os
 import sys
 import uuid
 from decimal import Decimal
