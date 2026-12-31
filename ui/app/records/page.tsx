@@ -3,14 +3,17 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-import { tokens, card, input, btn, btnDark, btnGhost, dangerBtn } from "../styles";
+import { tokens, card, input, btn, btnDark, btnGhost, dangerBtn, pageTitle } from "../styles";
 import TransactionModal, {
+  flattenCategories,
+  type CategoryNode,
   type Tx as ModalTx,
   type AccountOption,
 } from "../overview/TransactionModal";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import RowMenu from "../components/RowMenu";
 import Skeleton, { Bone } from "../components/Skeleton";
+import { extractDetail } from "../lib/api";
 import { formatDateRange } from "../chat/labels";
 import { fmtAmount, fmtAmountSigned, fmtRateCompare, impliedRate, rateHover, sumIdr } from "../lib/money";
 import { fmtRowDate } from "../lib/inbox";
@@ -50,31 +53,6 @@ function lockReason(tx: Tx): string | undefined {
   if (tx.trade_locked) return LOCK_TRADE;
   if (tx.counter_leg_hidden) return LOCK_TRANSFER;
   return undefined;
-}
-
-// Categories are a 3-level hierarchy (GET /categories). Mirrors
-// TransactionModal.tsx's local flattenCategories helper verbatim — not
-// exported anywhere in the codebase today, so duplicated here rather than
-// introducing a new shared module for a single small pure function.
-type CategoryNode = {
-  id: number;
-  name: string;
-  is_system: boolean;
-  children: CategoryNode[];
-};
-
-function flattenCategories(
-  nodes: CategoryNode[],
-  depth = 0
-): { name: string; depth: number }[] {
-  return nodes.flatMap((n) =>
-    n.is_system
-      ? []
-      : [
-          { name: n.name, depth },
-          ...flattenCategories(n.children ?? [], depth + 1),
-        ]
-  );
 }
 
 type LedgerRow =
@@ -374,7 +352,9 @@ function RecordsInner() {
     setSelectedIds(new Set());
     setSkipNote(null);
   }
-  const [recatCategory, setRecatCategory] = useState("");
+  const [recatChoice, setRecatChoice] = useState("");
+  // Defaults to the first non-system category once the tree loads.
+  const recatCategory = recatChoice || categoryOptions[0]?.name || "";
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [skipNote, setSkipNote] = useState<string | null>(null);
@@ -456,14 +436,6 @@ function RecordsInner() {
     return () => clearTimeout(timer);
   }, [q, accountId, category, type, amountMin, amountMax, showTransfers, dateFrom, dateTo, cashflow]);
 
-  // Bulk-recategorize target defaults to the first non-system category once
-  // the tree loads (Copywriting Contract).
-  useEffect(() => {
-    if (categoryOptions.length && !recatCategory) {
-      setRecatCategory(categoryOptions[0].name);
-    }
-  }, [categoryTree]);
-
   function accountName(id: number | null): string {
     return accounts.find((a) => a.id === id)?.name ?? "Unknown";
   }
@@ -502,13 +474,7 @@ function RecordsInner() {
         setDeleteError(GONE);
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setDeleteError(`Couldn't save transaction: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -541,13 +507,7 @@ function RecordsInner() {
         }
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setBulkError(`Couldn't recategorize these records: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -592,13 +552,7 @@ function RecordsInner() {
         }
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setBulkError(`Couldn't delete these records: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -611,8 +565,12 @@ function RecordsInner() {
   }
 
   function ledgerRowFor(row: LedgerRow) {
-    if (row.kind === "single") {
-      const tx = row.tx;
+    // A transfer leg whose other half is outside the filtered result (RESEARCH A3) is a
+    // normal row with a muted "(transfer)" tag; deleting it still removes the pair.
+    const lone = row.kind === "transfer-pair" && !row.legB && !row.legA.counter_leg_hidden;
+    if (row.kind === "single" || lone) {
+      const tx = row.kind === "single" ? row.tx : row.legA;
+      const title = tx.merchant || tx.category || "Transaction";
       // Someone else's trade cash leg: a fixed label, never the ticker, platform or quantity (D-21).
       const trade = tx.trade_locked ? (tx.trade_kind ? TRADE_LABEL[tx.trade_kind] : "Investment") : null;
       const isIncome = tx.amount >= 0 && !tx.is_transfer;
@@ -624,14 +582,27 @@ function RecordsInner() {
       return (
         <LedgerRowShell
           key={tx.id}
-          name={`${trade ?? (tx.merchant || tx.category || "Transaction")} on ${fmtRowDate(tx.date)}`}
+          name={`${trade ?? title}${lone ? " (transfer)" : ""} on ${fmtRowDate(tx.date)}`}
           tint={tint}
           glyph={(trade ?? (tx.category || tx.merchant || "?")).slice(0, 1).toUpperCase()}
-          primary={trade ?? (tx.merchant || tx.category || "Transaction")}
+          primary={
+            lone ? (
+              <>
+                {title}
+                <span style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted, fontWeight: 400 }}>
+                  {" "}(transfer)
+                </span>
+              </>
+            ) : (
+              trade ?? title
+            )
+          }
           meta={
             trade
               ? `Investment · ${fmtRowDate(tx.date)}${addedBy(tx)}`
-              : `${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}${addedBy(tx)}`
+              : lone
+                ? `${tx.category || "Uncategorized"} · ${fmtRowDate(tx.date)}`
+                : `${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}${addedBy(tx)}`
           }
           locked={lockReason(tx)}
           amountText={fmtAmountSigned(tx.amount, tx.currency)}
@@ -644,7 +615,7 @@ function RecordsInner() {
             setEditingTx(tx);
             setModalOpen(true);
           }}
-          onDelete={() => setDeletingTarget({ kind: "single", tx })}
+          onDelete={() => setDeletingTarget(lone ? { kind: "pair", id: tx.id } : { kind: "single", tx })}
         />
       );
     }
@@ -704,66 +675,25 @@ function RecordsInner() {
     }
 
     // The other leg sits in an account the viewer can't see: fixed wording, no counter account (D-19).
-    if (legA.counter_leg_hidden) {
-      const out = legA.amount < 0;
-      const label = out ? "Transfer to another account" : "Transfer from another account";
-      return (
-        <LedgerRowShell
-          key={legA.id}
-          name={`${label} on ${fmtRowDate(legA.date)}`}
-          tint={tokens.color.tintNeutral}
-          glyph="⇄"
-          primary={label}
-          meta={`Transfer · ${fmtRowDate(legA.date)}${addedBy(legA)}`}
-          amountText={fmtAmountSigned(legA.amount, legA.currency)}
-          {...usdSecondary(legA.currency, legA.amount_idr, legA.fx_rate, legA.fx_rate_date)}
-          amountColor={out ? tokens.color.terracotta : tokens.color.green}
-          checked={false}
-          selectable={selectMode}
-          onToggle={() => {}}
-          onEdit={() => {}}
-          onDelete={() => {}}
-          locked={LOCK_TRANSFER}
-        />
-      );
-    }
-
-    // Degraded case — sibling not present in the filtered result set
-    // (RESEARCH A3). Render as a normal row with a muted "(transfer)" tag;
-    // Edit/Delete still route through the pair-aware locked-modal/confirm
-    // path since this is still one leg of a transfer.
-    const isIncome = legA.amount >= 0 && !legA.is_transfer;
-    const tint = legA.is_transfer
-      ? tokens.color.tintNeutral
-      : isIncome
-      ? tokens.color.tintGreen
-      : tokens.color.tintWarm;
+    const out = legA.amount < 0;
+    const label = out ? "Transfer to another account" : "Transfer from another account";
     return (
       <LedgerRowShell
         key={legA.id}
-        name={`${legA.merchant || legA.category || "Transaction"} (transfer) on ${fmtRowDate(legA.date)}`}
-        tint={tint}
-        glyph={(legA.category || legA.merchant || "?").slice(0, 1).toUpperCase()}
-        primary={
-          <>
-            {legA.merchant || legA.category || "Transaction"}
-            <span style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted, fontWeight: 400 }}>
-              {" "}(transfer)
-            </span>
-          </>
-        }
-        meta={`${legA.category || "Uncategorized"} · ${fmtRowDate(legA.date)}`}
+        name={`${label} on ${fmtRowDate(legA.date)}`}
+        tint={tokens.color.tintNeutral}
+        glyph="⇄"
+        primary={label}
+        meta={`Transfer · ${fmtRowDate(legA.date)}${addedBy(legA)}`}
         amountText={fmtAmountSigned(legA.amount, legA.currency)}
         {...usdSecondary(legA.currency, legA.amount_idr, legA.fx_rate, legA.fx_rate_date)}
-        amountColor={legA.amount < 0 ? tokens.color.terracotta : tokens.color.green}
-        checked={selectedIds.has(legA.id)}
+        amountColor={out ? tokens.color.terracotta : tokens.color.green}
+        checked={false}
         selectable={selectMode}
-        onToggle={() => toggleSelection([legA.id])}
-        onEdit={() => {
-          setEditingTx(legA);
-          setModalOpen(true);
-        }}
-        onDelete={() => setDeletingTarget({ kind: "pair", id: legA.id })}
+        onToggle={() => {}}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        locked={LOCK_TRANSFER}
       />
     );
   }
@@ -783,18 +713,8 @@ function RecordsInner() {
     }));
   })();
 
-  const filtersActive =
-    q !== "" ||
-    accountId !== "" ||
-    category !== "" ||
-    type !== "" ||
-    amountMin !== "" ||
-    amountMax !== "" ||
-    dateFrom !== "" ||
-    dateTo !== "" ||
-    cashflow ||
-    !showTransfers;
   const hasDatePill = dateFrom !== "" || dateTo !== "";
+  const filtersActive = activeFilters > 0 || q !== "" || hasDatePill || cashflow;
   const datePillText = formatDateRange(dateFrom || undefined, dateTo || undefined);
   const pillStyle: React.CSSProperties = {
     display: "inline-flex",
@@ -832,19 +752,7 @@ function RecordsInner() {
           marginBottom: 30,
         }}
       >
-        <div>
-          <h1
-            style={{
-              fontFamily: tokens.font.serif,
-              fontWeight: 400,
-              fontSize: "var(--fs-title, 40px)",
-              margin: 0,
-              letterSpacing: "-.5px",
-            }}
-          >
-            Records
-          </h1>
-        </div>
+        <h1 style={pageTitle}>Records</h1>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {!selectMode && (
             <button type="button" className="tap44" style={btnGhost} onClick={() => setSelectMode(true)}>
@@ -1018,7 +926,7 @@ function RecordsInner() {
                     className="rec-bulk-select"
                     style={{ ...input, width: 160, marginLeft: "auto" }}
                     value={recatCategory}
-                    onChange={(e) => setRecatCategory(e.target.value)}
+                    onChange={(e) => setRecatChoice(e.target.value)}
                     autoFocus
                   >
                     {categoryOptions.map((o) => (
@@ -1218,6 +1126,7 @@ function RecordsInner() {
         <TransactionModal
           editingTx={editingTx}
           accounts={accounts}
+          categories={categoryOptions}
           onClose={() => {
             setModalOpen(false);
             setEditingTx(null);

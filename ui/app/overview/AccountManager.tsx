@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 
-import { card, input, btn, tokens } from "../styles";
+import { card, input, btn, btnText, tokens } from "../styles";
 import { sectionTitle } from "../investments/sectionStyles";
-import { extractDetail } from "../lib/api";
+import { extractDetail, send } from "../lib/api";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";
 import ConfirmDialog from "./ConfirmDialog";
 import AdjustBalanceModal from "./AdjustBalanceModal";
@@ -154,52 +154,20 @@ export default function AccountManager({ accounts, onChanged, people = [], me = 
   async function saveAdd(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    try {
-      const r = await fetch("/api/accounts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName, type: "liquid", currency: newCurrency }),
-      });
-      if (r.ok) {
-        setNewName("");
-        setNewCurrency("IDR");
-        setAdding(false);
-        onChanged();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save account: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save account: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    }
+    const failed = await send("/api/accounts", "POST", { name: newName, type: "liquid", currency: newCurrency });
+    if (failed !== null) return setError(`Couldn't save account: ${failed}. Nothing was changed.`);
+    setNewName("");
+    setNewCurrency("IDR");
+    setAdding(false);
+    onChanged();
   }
 
   async function saveEdit(id: number) {
     setError(null);
-    try {
-      const r = await fetch(`/api/accounts/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: editName }),
-      });
-      if (r.ok) {
-        setEditingId(null);
-        onChanged();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save account: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save account: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    }
+    const failed = await send(`/api/accounts/${id}`, "PUT", { name: editName });
+    if (failed !== null) return setError(`Couldn't save account: ${failed}. Nothing was changed.`);
+    setEditingId(null);
+    onChanged();
   }
 
   const deleteFail = (detail: string) => `Couldn't delete: ${detail}. Nothing was changed.`;
@@ -346,13 +314,7 @@ export default function AccountManager({ accounts, onChanged, people = [], me = 
                     <button
                       type="button"
                       onClick={() => setEditingId(null)}
-                      style={{
-                        background: "transparent",
-                        color: "#716c5f",
-                        border: "none",
-                        fontSize: "var(--fs-xs, 12px)",
-                        cursor: "pointer",
-                      }}
+                      style={{ ...btnText, padding: "1px 6px", fontSize: "var(--fs-xs, 12px)" }}
                     >
                       Cancel
                     </button>
@@ -394,13 +356,7 @@ export default function AccountManager({ accounts, onChanged, people = [], me = 
             <button
               type="button"
               onClick={() => setAdding(false)}
-              style={{
-                background: "transparent",
-                color: "#716c5f",
-                border: "none",
-                fontSize: "var(--fs-xs, 12px)",
-                cursor: "pointer",
-              }}
+              style={{ ...btnText, padding: "1px 6px", fontSize: "var(--fs-xs, 12px)" }}
             >
               Discard new account
             </button>
