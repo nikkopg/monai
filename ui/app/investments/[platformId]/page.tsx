@@ -10,6 +10,7 @@ import { BondLine, CouponSchedule } from "../BondLine";
 import type { BondInfo } from "../../lib/bond";
 import { fmtPlain, send } from "../../lib/api";
 import { fmtAmount, fmtAmountSigned, fmtUsdPrice, rateHover } from "../../lib/money";
+import Pills from "../../components/Pills";
 import RowMenu from "../../components/RowMenu";
 import Skeleton, { Bone } from "../../components/Skeleton";
 import { fmtQty, pnlColor, TickerBadge, withIdr } from "../format";
@@ -82,9 +83,9 @@ function sideColor(eventType: string): string {
 const muted = tokens.color.muted3;
 
 type Tab = "pnl" | "buysell";
-const TABS: { key: Tab; label: string }[] = [
-  { key: "pnl", label: "PnL" },
-  { key: "buysell", label: "Buy & Sell" },
+const TABS: { value: Tab; label: string }[] = [
+  { value: "pnl", label: "PnL" },
+  { value: "buysell", label: "Buy & Sell" },
 ];
 
 export default function PlatformDetailPage() {
@@ -333,47 +334,8 @@ export default function PlatformDetailPage() {
             </div>
           </div>
 
-          {/* Segmented control (Component 10) — copied verbatim from
-              TransactionModal.tsx's segmented control markup. Phone size comes
-              from the shared .pill-track/.pill-btn, like Settings' provider toggle. */}
-          <div
-            className="pill-track"
-            style={{
-              display: "inline-flex",
-              background: tokens.color.sidebar,
-              border: `1px solid ${tokens.color.border2}`,
-              borderRadius: 12,
-              padding: 4,
-              marginBottom: "var(--stack, 18px)",
-            }}
-          >
-            {TABS.map((t) => {
-              const active = tab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={active}
-                  onClick={() => setTab(t.key)}
-                  style={{
-                    border: "none",
-                    borderRadius: 9,
-                    padding: "8px 18px",
-                    fontSize: "var(--fs-pill, 14px)",
-                    minHeight: "var(--pill-h, 0px)",
-                    fontWeight: active ? 600 : 500,
-                    cursor: "pointer",
-                    color: active ? tokens.color.ink : tokens.color.muted3,
-                    background: active ? "#fff" : "transparent",
-                    boxShadow: active ? "0 1px 2px rgba(40,34,24,.12)" : "none",
-                    transition: "background-color .2s ease, color .2s ease, box-shadow .2s ease",
-                  }}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
+          <div style={{ display: "flex", marginBottom: "var(--stack, 18px)" }}>
+            <Pills options={TABS} value={tab} onChange={setTab} tap label="Platform view" />
           </div>
 
           {tab === "buysell" && (
