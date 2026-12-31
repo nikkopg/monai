@@ -4,6 +4,7 @@ import { useState } from "react";
 import Modal from "../components/Modal";
 
 import { input, btn, btnText, label } from "../styles";
+import { send } from "../lib/api";
 import type { HoldingRow } from "./page";
 
 // ---------------------------------------------------------------------------
@@ -29,34 +30,14 @@ export default function PriceOverrideDialog({ holding, onClose, onSaved }: Props
     e.preventDefault();
     setSaving(true);
     setError(null);
-    try {
-      const r = await fetch("/api/prices/override", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ticker: holding.ticker, price: parseFloat(price) }),
-      });
-      if (r.ok) {
-        onSaved();
-        onClose();
-      } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep status-based detail
-        }
-        setError(`Couldn't set price: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't set price: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    } finally {
-      setSaving(false);
+    const failed = await send("/api/prices/override", "POST", { ticker: holding.ticker, price: parseFloat(price) });
+    setSaving(false);
+    if (failed !== null) {
+      setError(`Couldn't set price: ${failed}. Nothing was changed.`);
+      return;
     }
+    onSaved();
+    onClose();
   }
 
   return (
