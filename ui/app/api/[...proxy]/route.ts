@@ -152,7 +152,7 @@ async function forwardRequest(
 // HTTP method exports — Next.js App Router requires named exports per method
 // ---------------------------------------------------------------------------
 
-export async function GET(
+async function handler(
   req: NextRequest,
   { params }: { params: Promise<{ proxy: string[] }> }
 ): Promise<NextResponse> {
@@ -160,34 +160,4 @@ export async function GET(
   return forwardRequest(req, proxy);
 }
 
-export async function POST(
-  req: NextRequest,
-  { params }: { params: Promise<{ proxy: string[] }> }
-): Promise<NextResponse> {
-  const { proxy } = await params;
-  return forwardRequest(req, proxy);
-}
-
-export async function PUT(
-  req: NextRequest,
-  { params }: { params: Promise<{ proxy: string[] }> }
-): Promise<NextResponse> {
-  const { proxy } = await params;
-  return forwardRequest(req, proxy);
-}
-
-export async function PATCH(
-  req: NextRequest,
-  { params }: { params: Promise<{ proxy: string[] }> }
-): Promise<NextResponse> {
-  const { proxy } = await params;
-  return forwardRequest(req, proxy);
-}
-
-export async function DELETE(
-  req: NextRequest,
-  { params }: { params: Promise<{ proxy: string[] }> }
-): Promise<NextResponse> {
-  const { proxy } = await params;
-  return forwardRequest(req, proxy);
-}
+export { handler as GET, handler as POST, handler as PUT, handler as PATCH, handler as DELETE };
