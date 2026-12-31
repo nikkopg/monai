@@ -126,7 +126,7 @@ async def test_read_tool_result_carries_sources_and_write_does_not(monkeypatch):
 
 async def test_proposal_token_never_in_token_tool_start_or_tool_result(monkeypatch):
     lines, ps = await _run(monkeypatch, StubLLM(mode="tool"))
-    token = _of_type(ps, "answer")[0]["proposal_token"]
+    token = _of_type(ps, "answer")[0]["proposals"][0]["token"]
     assert token and _SEEDED
     for line in lines:
         if any(f'"type": "{t}"' in line for t in ("token", "tool_start", "tool_result")):

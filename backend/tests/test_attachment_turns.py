@@ -307,7 +307,7 @@ async def test_plain_import_proposes_without_the_model(monkeypatch, client, api_
     run, events = await _direct(monkeypatch, "import this file", t.id, [a.id])
     answer = _of_type(events, "answer")[0]
     (p,) = answer["proposals"]
-    assert p["channel"] == "upload" and p["token"] is None and answer["proposal_token"] is None
+    assert p["channel"] == "upload" and p["token"] is None
     assert "2 rows" in answer["text"] and "until you approve" in answer["text"]
     row = db.execute(text("SELECT status, turn_id, payload FROM proposals WHERE id = :i"), {"i": p["id"]}).one()
     assert row.status == "pending" and str(row.turn_id) == run.id
