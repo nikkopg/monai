@@ -352,7 +352,9 @@ function RecordsInner() {
     setSelectedIds(new Set());
     setSkipNote(null);
   }
-  const [recatCategory, setRecatCategory] = useState("");
+  const [recatChoice, setRecatChoice] = useState("");
+  // Defaults to the first non-system category once the tree loads.
+  const recatCategory = recatChoice || categoryOptions[0]?.name || "";
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [skipNote, setSkipNote] = useState<string | null>(null);
@@ -433,14 +435,6 @@ function RecordsInner() {
     const timer = setTimeout(() => load(true), 300);
     return () => clearTimeout(timer);
   }, [q, accountId, category, type, amountMin, amountMax, showTransfers, dateFrom, dateTo, cashflow]);
-
-  // Bulk-recategorize target defaults to the first non-system category once
-  // the tree loads (Copywriting Contract).
-  useEffect(() => {
-    if (categoryOptions.length && !recatCategory) {
-      setRecatCategory(categoryOptions[0].name);
-    }
-  }, [categoryTree]);
 
   function accountName(id: number | null): string {
     return accounts.find((a) => a.id === id)?.name ?? "Unknown";
@@ -719,18 +713,8 @@ function RecordsInner() {
     }));
   })();
 
-  const filtersActive =
-    q !== "" ||
-    accountId !== "" ||
-    category !== "" ||
-    type !== "" ||
-    amountMin !== "" ||
-    amountMax !== "" ||
-    dateFrom !== "" ||
-    dateTo !== "" ||
-    cashflow ||
-    !showTransfers;
   const hasDatePill = dateFrom !== "" || dateTo !== "";
+  const filtersActive = activeFilters > 0 || q !== "" || hasDatePill || cashflow;
   const datePillText = formatDateRange(dateFrom || undefined, dateTo || undefined);
   const pillStyle: React.CSSProperties = {
     display: "inline-flex",
@@ -942,7 +926,7 @@ function RecordsInner() {
                     className="rec-bulk-select"
                     style={{ ...input, width: 160, marginLeft: "auto" }}
                     value={recatCategory}
-                    onChange={(e) => setRecatCategory(e.target.value)}
+                    onChange={(e) => setRecatChoice(e.target.value)}
                     autoFocus
                   >
                     {categoryOptions.map((o) => (
