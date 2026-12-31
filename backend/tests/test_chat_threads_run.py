@@ -9,7 +9,7 @@ each request its own event loop, so a detached task would die with it
 Tests:
   test_make_proposal_stamps_turn_id, test_turn_id_reaches_tool_executor_thread
       -- CURRENT_TURN_ID stamps chat proposals only (D-12a)
-  test_stop_rejects_by_turn_id, test_fallback_sweep_only_matches_rows_without_turn_id
+  test_stop_rejects_by_turn_id, test_stop_never_sweeps_null_turn_rows
       -- Stop is precise per turn (D-12)
   test_disconnect_detaches, test_reattach_replay_order, test_reattach_redacts_tokens,
   test_redact_tokens_leaves_other_chunks, test_pump_cancel_still_releases,
@@ -144,10 +144,6 @@ async def test_turn_id_reaches_tool_executor_thread(monkeypatch):
 def test_stop_rejects_by_turn_id():
     run_a = q.Run(key="a")
     run_b = q.Run(key="b")
-    # A's rows predate A.started_at: only the turn id can catch them.
-    run_a.started_at = datetime.datetime.now(
-        datetime.timezone.utc
-    ) + datetime.timedelta(minutes=1)
     mine, _ = _seed_proposal(turn_id=uuid.UUID(run_a.id))
     theirs, _ = _seed_proposal(turn_id=uuid.UUID(run_b.id))
     mcp, _ = _seed_proposal(channel="mcp")
@@ -158,29 +154,10 @@ def test_stop_rejects_by_turn_id():
     assert _status_of(mcp) == "pending"
 
 
-def test_fallback_sweep_only_matches_rows_without_turn_id():
-    run_c = q.Run(key="c")
-    run_c.started_at = datetime.datetime.now(
-        datetime.timezone.utc
-    ) - datetime.timedelta(seconds=2)
-    legacy, _ = _seed_proposal()
-    other_turn, _ = _seed_proposal(turn_id=uuid.uuid4())
-
-    # Membership, not equality: other tests' leftover legacy rows may be in range.
-    rejected = q.reject_run_proposals(run_c)
-    assert legacy in rejected and other_turn not in rejected
-    assert _status_of(legacy) == "rejected"
-    assert _status_of(other_turn) == "pending"
-
-
-def test_thread_run_stop_never_sweeps_null_turn_rows():
-    """WR-05: the time-window fallback is for thread-less runs only."""
+def test_stop_never_sweeps_null_turn_rows():
+    """WR-05: a row the run neither recorded nor stamped is not the run's to reject."""
     run = q.Run(key="t")
-    run.thread_id = uuid.uuid4()
-    run.started_at = datetime.datetime.now(
-        datetime.timezone.utc
-    ) - datetime.timedelta(seconds=2)
-    legacy, _ = _seed_proposal()  # NULL turn_id, chat channel, inside the window
+    legacy, _ = _seed_proposal()  # NULL turn_id, chat channel, created during the run
 
     assert legacy not in q.reject_run_proposals(run)
     assert _status_of(legacy) == "pending"
