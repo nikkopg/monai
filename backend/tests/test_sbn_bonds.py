@@ -12,15 +12,10 @@ from sqlalchemy import text
 
 from backend.bonds import coupon_amounts, pay_dates
 
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
+
 D = Decimal
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
 
 
 @pytest.mark.parametrize(
@@ -58,16 +53,6 @@ def test_pay_dates_empty():
     assert pay_dates(15, date(2026, 11, 20), date(2026, 11, 20)) == []
     assert pay_dates(15, date(2026, 11, 20), date(2026, 11, 1)) == []
     assert pay_dates(15, date(2026, 11, 16), date(2026, 12, 14)) == []
-
-
-@pytest.fixture()
-def db_session():
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 def test_migration_024_schema(db_session):
@@ -138,7 +123,7 @@ def _purge(db) -> None:
 
 
 @pytest.fixture()
-def db(db_available):
+def db():
     from backend.db import SessionLocal
 
     s = SessionLocal()
@@ -148,18 +133,6 @@ def db(db_available):
     finally:
         _purge(s)
         s.close()
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:  # pragma: no cover
-        pytest.skip(f"Postgres not available: {e}")
-    return True
 
 
 def _account(db, type_="liquid", currency="IDR") -> tuple[int, str]:

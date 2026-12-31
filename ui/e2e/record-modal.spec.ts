@@ -5,8 +5,7 @@ import { test, expect, type Page, type Route } from "@playwright/test";
 //
 // Pins the Expense/Income/Transfer segmented-control contract for
 // TransactionModal.tsx BEFORE it is built (Wave 1, Plan 02). Route-mocked,
-// no live backend — mirrors cashflow-crud.spec.ts's fixture + route-mock
-// idiom and modal-open navigation verbatim. Every scenario asserts a request
+// no live backend. Every scenario asserts a request
 // BODY or endpoint, never just a UI toggle, so it is a real RED->GREEN
 // signal for Wave 1.
 //

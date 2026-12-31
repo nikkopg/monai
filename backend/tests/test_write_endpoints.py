@@ -7,9 +7,8 @@ A POST to a nonexistent route returns 404 — the intended RED signal, mirroring
 Phase 13's lazy-import RED idiom on the agent side. These tests turn GREEN
 once Plan 14-03 adds the routes.
 
-Fixtures `client`/`api_key` come from conftest.py (session-scoped TestClient +
-monkeypatched MONAI_API_KEY). `db_available`/`db_session` are defined locally,
-mirroring test_account_crud.py.
+Fixtures `client`/`api_key`/`db_session` come from conftest.py (session-scoped
+TestClient + monkeypatched MONAI_API_KEY).
 
 Requires a live Postgres. Tests seed + clean up their own `zz14test-`-prefixed
 rows.
@@ -20,98 +19,9 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
-# Seed / cleanup helpers (mirror test_write_tools.py's idiom)
-# ---------------------------------------------------------------------------
-
-def _make_account(db, name: str, currency: str = "IDR") -> int:
-    from backend.models import Account
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type="liquid", currency=currency)
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
-
-
-def _cleanup_account(db, name: str) -> None:
-    from backend.models import Account, AuditLog, Transaction
-    acc = db.query(Account).filter(Account.name == name).first()
-    if acc is None:
-        return
-    tx_ids = [t.id for t in db.query(Transaction).filter(Transaction.account_id == acc.id).all()]
-    if tx_ids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "transaction", AuditLog.entity_id.in_(tx_ids)
-        ).delete(synchronize_session=False)
-        db.query(Transaction).filter(Transaction.id.in_(tx_ids)).delete(synchronize_session=False)
-    db.query(AuditLog).filter(AuditLog.entity == "account", AuditLog.entity_id == acc.id).delete()
-    db.delete(acc)
-    db.commit()
-
-
-def _make_platform(db, name: str) -> int:
-    from backend.models import Platform
-    existing = db.query(Platform).filter(Platform.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    plat = Platform(name=name, kind="exchange")
-    db.add(plat)
-    db.commit()
-    db.refresh(plat)
-    return plat.id
-
-
-def _cleanup_platform(db, platform_id: int) -> None:
-    from backend.models import Platform
-    plat = db.get(Platform, platform_id)
-    if plat is not None:
-        db.delete(plat)
-        db.commit()
-
-
-def _cleanup_ticker(db, ticker: str) -> None:
-    from backend.models import AuditLog, Holding, PortfolioEvent, PriceCache
-    hids = [h.id for h in db.query(Holding).filter(Holding.ticker == ticker).all()]
-    if hids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "holding", AuditLog.entity_id.in_(hids)
-        ).delete(synchronize_session=False)
-    eids = [e.id for e in db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).all()]
-    if eids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "portfolio_event", AuditLog.entity_id.in_(eids)
-        ).delete(synchronize_session=False)
-    db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).delete(synchronize_session=False)
-    db.query(Holding).filter(Holding.ticker == ticker).delete(synchronize_session=False)
-    db.query(PriceCache).filter(PriceCache.ticker == ticker).delete(synchronize_session=False)
-    db.commit()
+from backend.tests.account_helpers import (
+    _cleanup_account, _cleanup_platform, _cleanup_ticker, _make_account, _make_platform,
+)
 
 
 # ---------------------------------------------------------------------------

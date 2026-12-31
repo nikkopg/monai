@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from backend import agent_loop, chat_tools, tools
 from backend.models import Account, Attachment, Proposal, Thread
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
 
 NO_ATT = {"error": "No such attachment in this chat."}
 LINES = [f"{i:03d} ZZ39 synthetic statement line with padding words here" for i in range(300)]
@@ -27,11 +27,7 @@ META = {"opening": "5000000.00", "closing": "5034500.00", "invariant": "running 
 @pytest.fixture()
 def db():
     from backend.db import SessionLocal
-    try:
-        s = SessionLocal()
-        s.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    s = SessionLocal()
     try:
         yield s
     finally:

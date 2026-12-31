@@ -4,7 +4,7 @@ import { fmtRowDate } from "../app/lib/inbox";
 // ---------------------------------------------------------------------------
 // Phase 17 Plan 02 — RED e2e spec for the Records ledger (REC-01/02/03/05).
 //
-// Route-mocked per cashflow-crud.spec.ts / platform-crud.spec.ts convention —
+// Route-mocked per platform-crud.spec.ts convention —
 // no live backend. Locks the 17-UI-SPEC.md copy + endpoint contract that
 // 17-04 (ui/app/records/page.tsx) must implement to turn these tests GREEN.
 // RED now: /records route + page do not exist yet.

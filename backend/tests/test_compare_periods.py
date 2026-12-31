@@ -54,13 +54,6 @@ _SEED = [
 
 @pytest.fixture(scope="module")
 def seeded_compare():
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:  # pragma: no cover
-        pytest.skip(f"Postgres not available: {e}")
-        return
-
     tag = uuid.uuid4().hex[:8]
     names = {
         "alpha": f"zzcmp {tag} alpha",

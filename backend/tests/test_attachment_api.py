@@ -130,7 +130,7 @@ from types import SimpleNamespace  # noqa: E402
 from backend import attachments_api, settings  # noqa: E402
 from backend import query as q  # noqa: E402
 from backend.models import Account  # noqa: E402
-from backend.tests.test_write_endpoints import _cleanup_account  # noqa: E402
+from backend.tests.account_helpers import _cleanup_account  # noqa: E402
 
 PNG = fx.receipt_png()
 MIB = 1024 * 1024

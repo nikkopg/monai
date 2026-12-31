@@ -9,46 +9,19 @@ classification gap (D-05/D-06). Agent registration for net_worth (the
 chat-tool-dual-registration gap that bit Phase 7) is now guarded by
 test_mcp.py's snapshot and parity tests, not by a test in this file.
 
-Reuses the db_available/db_session fixture + _make_account/_make_transaction
-seed-helper style from test_cashflow_summary.py; _make_account here adds a
-`type` param so it can seed both liquid and investment accounts.
+Uses the shared db_session fixture + _make_account/_make_transaction
+seed-helper style from test_cashflow_summary.py.
 """
 
 import datetime
 
 import pytest
 
-from sqlalchemy import text
+from backend.tests.account_helpers import _make_account
 
 
 # ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available (mirrors test_cashflow_summary.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-# ---------------------------------------------------------------------------
-# Seed-row helpers (mirrors test_cashflow_summary.py, + a type param)
+# Seed-row helpers (mirrors test_cashflow_summary.py)
 # ---------------------------------------------------------------------------
 
 def _make_transaction(db, *, date=None, amount=-50000, account_id=None, is_transfer=False) -> int:
@@ -67,25 +40,6 @@ def _make_transaction(db, *, date=None, amount=-50000, account_id=None, is_trans
     db.commit()
     db.refresh(tx)
     return tx.id
-
-
-def _make_account(db, name: str = "Test Account NW", type: str = "liquid") -> int:
-    """Insert (or reuse) an account row of a given type; return its id.
-
-    Unlike test_cashflow_summary.py's hardcoded-liquid helper, this variant
-    accepts `type` so the net_worth tests can seed both liquid and
-    investment-typed accounts (D-03/D-04 partition).
-    """
-    from backend.models import Account
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type=type, currency="IDR")
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 # ---------------------------------------------------------------------------

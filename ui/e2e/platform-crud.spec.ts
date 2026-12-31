@@ -5,8 +5,7 @@ import { test, expect, type Page } from "@playwright/test";
 // PlatformManager now lives on Settings (#platforms), reached from the
 // Investments Holdings menu (quick 261115-bi5).
 //
-// Structural mirror of cashflow-crud.spec.ts's "account reassign-then-delete"
-// test — route-mocked, no live backend. Pins CRUD parity for PlatformManager:
+// Route-mocked, no live backend. Pins CRUD parity for PlatformManager:
 // add (name + kind), edit (name AND kind — the D-08 gap), delete-with-reassign
 // (structural copy, unchanged code, asserted for parity only).
 //

@@ -20,35 +20,9 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 from sqlalchemy import text
 
 _SOURCE = "corrections_260620"
-
-# ---------------------------------------------------------------------------
-# DB fixtures — skip if Postgres not available (matches test_write_tools.py)
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 
 # ---------------------------------------------------------------------------
 # backend/reconstruction.py — plan 20-02 (RECON-02, RECON-03)
@@ -163,9 +137,9 @@ def test_additive_restoration_invariant(db_session):
 
 
 def test_anchor_parity_2026_09_03(db_session):
-    """RECON-02 / D-05.3, load-bearing. reconstructed_total_liquid(2026-09-03)
-    equals the live post-adjustment liquid total exactly — the one point in
-    history where ledger and truth are known to coincide.
+    """RECON-02 / D-05.3, load-bearing. The newest month's liquid total equals
+    the live one, and on 2026-09-03 the reconstruction equals the plain ledger
+    for every account adjusted by then.
 
     False-pass guard (bucket assertion): the live side comes from the
     already-tested, production net_worth(), never a hand-rolled duplicate
@@ -173,15 +147,15 @@ def test_anchor_parity_2026_09_03(db_session):
     surfaces as a disagreement with known-good production code. The bucket
     compared is the LATEST (current-month) one, `[-1]`, whose end_excl is
     always after every recorded transaction — so this check holds on any
-    calendar date.
+    calendar date. It comes from monthly_liquid_series(), which converts to
+    IDR as net_worth() does; the raw engine's `total` adds native amounts and
+    labels with no live account, so it is not comparable.
 
     False-pass guard (cutoff-exact assertion): this assertion pins D-05.3 at
     the fixed 2026-09-04 cutoff, independent of the bucket check above and of
-    the calendar. It holds as long as every liquid account's FIRST anchor is
-    on or before 2026-09-03 — true today, and still true after a D-DEF-04
-    anchor, since `_anchor_dates` returns each account's FIRST Adjustment
-    date and a new anchor can only move that earlier, never later (user
-    decision 3). The reconstructed side here is instead driven through the
+    the calendar. It covers the accounts whose FIRST anchor is on or before
+    2026-09-03; an account adjusted later, or never, has no anchor to be at
+    parity with. The reconstructed side here is instead driven through the
     engine's own _LIVE_BY_ACCOUNT_SQL and the real D-03 gate (recovered
     component asserted exactly zero at this cutoff), while the expected side
     is independently re-derived the same way
@@ -199,12 +173,13 @@ def test_anchor_parity_2026_09_03(db_session):
         _SOURCE,
         _anchor_dates,
         _liquid_anchor,
-        reconstructed_liquid_by_month,
+        monthly_liquid_series,
     )
     from backend.tools import net_worth
 
-    bucket = reconstructed_liquid_by_month(months=12)[-1]
-    reconstructed_total = bucket["total"]
+    newest = monthly_liquid_series(months=12)["rows"][-1]
+    assert newest["honest"], (newest["month"], newest["gap_reason"])
+    reconstructed_total = newest["liquid_total"]
 
     live_total = net_worth()["liquid_total"]
 
@@ -220,12 +195,19 @@ def test_anchor_parity_2026_09_03(db_session):
     anchor_excl = date(2026, 9, 4)
     conn = db_session.connection()
 
-    anchors = _anchor_dates(conn)  # keyed by account id (48-07)
-    for name, anchor in anchors.items():
-        # Floor, not exact equality (user decision 3): revised decision 1
-        # lets a D-DEF-04 anchor move an account's FIRST anchor earlier than
-        # 2026-09-03, which the gate/cutoff logic below tolerates fine.
-        assert anchor is not None and anchor <= date(2026, 9, 3), (name, anchor)
+    # Keyed by account id (48-07); only the accounts adjusted by the cutoff.
+    anchors = {i: a for i, a in _anchor_dates(conn).items() if a is not None and a < anchor_excl}
+    adjusted_ids = set(
+        db_session.execute(
+            text(
+                "SELECT t.account_id FROM transactions t JOIN accounts a ON a.id = t.account_id "
+                "WHERE a.type = 'liquid' AND t.category = 'Adjustment' AND t.date < :anchor_excl"
+            ),
+            {"anchor_excl": anchor_excl},
+        ).scalars()
+    )
+    assert adjusted_ids, "no liquid account was adjusted by the cutoff -- the check below is vacuous"
+    assert set(anchors) == adjusted_ids, (set(anchors), adjusted_ids)
     liquid_anchor = _liquid_anchor(anchors)
     assert liquid_anchor is not None and liquid_anchor <= date(2026, 9, 3), liquid_anchor
 
@@ -245,9 +227,9 @@ def test_anchor_parity_2026_09_03(db_session):
             recovered_by_account[account_id] = total
 
     reconstructed_cutoff_total = Decimal("0.00")
-    for account_id, live_value in live_by_account.items():
-        account_anchor = anchors.get(account_id)
-        gate_open = account_anchor is None or month_end < account_anchor
+    for account_id, account_anchor in anchors.items():
+        live_value = live_by_account[account_id]
+        gate_open = month_end < account_anchor
         recovered_value = (
             recovered_by_account.get(account_id, Decimal("0.00")) if gate_open else Decimal("0.00")
         )
@@ -258,13 +240,8 @@ def test_anchor_parity_2026_09_03(db_session):
         recovered_value = correction_value if gate_open else Decimal("0.00")
         assert recovered_value == Decimal("0.00"), (label, recovered_value)
 
-    accounts = dict(
-        db_session.execute(
-            text("SELECT name, id FROM accounts WHERE type = 'liquid'")
-        ).all()
-    )
     expected_cutoff_total = Decimal("0.00")
-    for name, account_id in accounts.items():
+    for account_id in adjusted_ids:
         expected_cutoff_total += Decimal(
             str(
                 db_session.execute(

@@ -13,6 +13,9 @@ from backend.attachments import (
     parse_amount,
 )
 
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
+
 COMMA = [  # decimal_sep=","
     ("1.250.000,00", "1250000.00"),
     ("Rp 1.250.000", "1250000"),
@@ -37,14 +40,6 @@ DOT = [  # decimal_sep="."
     ("1250.50", "1250.50"),
     ("1250", "1250"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
 
 
 @pytest.mark.parametrize("raw,want", COMMA)
@@ -140,7 +135,7 @@ def test_idr_amount_round_trips_upload_to_ledger(client, api_key, approver_key):
     from backend import chat_tools, tools
     from backend.db import SessionLocal
     from backend.models import Account, AuditLog, Transaction
-    from backend.tests.test_write_endpoints import _cleanup_account
+    from backend.tests.account_helpers import _cleanup_account
 
     name, tid = "ZZ39 Round Cash", uuid.uuid4()
     db = SessionLocal()

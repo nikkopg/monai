@@ -13,15 +13,11 @@ from backend import scope
 from backend.db import SessionLocal
 from backend.tools import _make_proposal
 
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
+
 P = "zz50pa-"
 ACCTS = f"(SELECT id FROM accounts WHERE name LIKE '{P}%')"
-
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
 
 
 def _purge(db) -> None:

@@ -25,7 +25,7 @@ from sqlalchemy import text
 from backend import chat_service, ext_calls, mcp_client as mc, query as q
 from backend.db import SessionLocal
 from backend.evals import ext_test_server as srv
-from backend.tests.chat_stubs import GullibleLLM, _collect, _of_type, _payloads
+from backend.tests.chat_stubs import GullibleLLM, _of_type, _payloads
 from backend.tests.test_ext_session import Env, _purge
 
 LOOKUP = "ext__zz-synth__lookup"

@@ -3,7 +3,7 @@
 Covers migration 020 as applied to conftest's `monai_test`: IDR/USD CHECKs, the
 composite (account_id, currency) foreign key, the view's honest 7-day
 carry-back, and the column-drift guard (D-16). Synthetic values only: `ZZ42 `
-account names, round rates, 1901 dates. Skips when Postgres is unreachable.
+account names, round rates, 1901 dates.
 """
 import secrets
 from datetime import date, datetime
@@ -16,13 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 @pytest.fixture()
 def db():
-    from backend.db import SessionLocal, engine
-
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
+    from backend.db import SessionLocal
 
     session = SessionLocal()
 

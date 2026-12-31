@@ -14,7 +14,7 @@ test.afterEach(async ({ page }) => {
 // ---------------------------------------------------------------------------
 // Phase 17 Plan 02 — RED e2e spec for Platform detail (PLAT-01).
 //
-// Route-mocked per platform-crud.spec.ts / cashflow-crud.spec.ts convention —
+// Route-mocked per platform-crud.spec.ts convention —
 // no live backend. Locks the 17-UI-SPEC.md copy + endpoint contract that
 // 17-05 (ui/app/investments/[platformId]/page.tsx) must implement to turn
 // these tests GREEN. RED now: the dynamic route + page do not exist yet.

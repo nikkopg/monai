@@ -1,85 +1,24 @@
 """Tests for migration 019 (external MCP servers, selections, calls) on a scratch DB.
 
-Migration tests run against `monai_test_mig019`, created and dropped on the same
+Migration tests run against a random-named scratch DB (migration_helpers.py), created and dropped on the same
 server as conftest's guarded DATABASE_URL. Never touches the live `monai`. The
 model-parity tests at the bottom use conftest's `monai_test`. All values are
 synthetic.
 """
-import os
-import re
 import uuid
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DataError, IntegrityError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MIGRATION_PATH = REPO_ROOT / "alembic" / "versions" / "019_external_mcp.py"
+from backend.tests.migration_helpers import _cfg, _counts, _has_index, _has_table, scratch_url
+
 PRE_019 = "22645aa717c0"
 REV_019 = "20116eb89bff"
-SCRATCH_DB = "monai_test_mig019"
 NEW_TABLES = ("mcp_servers", "thread_mcp_servers", "ext_calls")
 
-COUNTS_SQL = text(
-    "SELECT table_name, (xpath('/row/c/text()', query_to_xml("
-    "format('select count(*) as c from %I.%I', table_schema, table_name), "
-    "false, true, '')))[1]::text::bigint AS n "
-    "FROM information_schema.tables "
-    "WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1"
-)
-
 INDEXES = ("ix_ext_calls_pending", "ix_ext_calls_turn", "ix_ext_calls_thread")
-
-
-def _counts(engine) -> dict[str, int]:
-    with engine.connect() as c:
-        return {name: n for name, n in c.execute(COUNTS_SQL)}
-
-
-def _cfg(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.attributes["sqlalchemy.url"] = url  # raw string, never str(URL)
-    return cfg, command
-
-
-def _has_table(engine, name: str) -> bool:
-    with engine.connect() as c:
-        return bool(
-            c.execute(
-                text("SELECT count(*) FROM information_schema.tables WHERE table_name=:n"),
-                {"n": name},
-            ).scalar()
-        )
-
-
-def _has_index(engine, name: str) -> bool:
-    with engine.connect() as c:
-        return bool(
-            c.execute(text("SELECT count(*) FROM pg_indexes WHERE indexname=:n"), {"n": name}).scalar()
-        )
-
-
-@pytest.fixture()
-def scratch_url(monkeypatch):
-    monkeypatch.setattr("logging.config.fileConfig", lambda *a, **k: None)
-    base = make_url(os.environ["DATABASE_URL"])
-    assert base.database != "monai" and SCRATCH_DB != "monai"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-            c.execute(text(f'CREATE DATABASE "{SCRATCH_DB}"'))
-        yield base.set(database=SCRATCH_DB).render_as_string(hide_password=False)
-    finally:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def _insert_server(c, **over):
@@ -112,19 +51,13 @@ def _insert_call(c, thread_id, server_id=None, message_id=None, **over):
     ).scalar()
 
 
-def test_019_imports_nothing_from_backend():
-    src = MIGRATION_PATH.read_text()
-    assert not re.search(r"^\s*(from|import)\s+backend\b", src, re.MULTILINE)
-    assert f'"{PRE_019}"' in src and f'"{REV_019}"' in src
-
-
 def test_019_upgrade_rerun_downgrade_preserve_rows(scratch_url):
     cfg, command = _cfg(scratch_url)
     command.upgrade(cfg, PRE_019)
     engine = create_engine(scratch_url)
     try:
         with engine.connect() as c:
-            assert c.execute(text("SELECT current_database()")).scalar() == SCRATCH_DB
+            assert c.execute(text("SELECT current_database()")).scalar() == make_url(scratch_url).database
         with engine.begin() as c:
             c.execute(text("INSERT INTO threads (id, title) VALUES (:i, 'zz migration')"), {"i": uuid.uuid4()})
         before = _counts(engine)

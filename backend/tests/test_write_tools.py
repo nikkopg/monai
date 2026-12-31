@@ -18,56 +18,14 @@ import pytest
 
 from sqlalchemy import bindparam, text
 
-
-# ---------------------------------------------------------------------------
-# DB fixture — skip if Postgres not available
-# ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    """Return a live SQLAlchemy session; roll back after each test."""
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+from backend.tests.account_helpers import (  # noqa: F401  (_holder_account is an autouse fixture)
+    _cleanup_account, _cleanup_ticker, _holder_account, _holder_id, _make_account, _make_platform,
+)
 
 
 # ---------------------------------------------------------------------------
 # Seed-row helpers
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module", autouse=True)
-def _holder_account(db_available):
-    """An account the admin owns, for the records these tests seed: a record belongs to a visible
-    account (49-03), so one with no account is not found. Removed with its records after the module."""
-    from backend.db import engine
-
-    with engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES "
-            "('zz49 holder', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
-    yield
-    with engine.begin() as c:
-        c.execute(text("DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE name = 'zz49 holder')"))
-        c.execute(text("DELETE FROM accounts WHERE name = 'zz49 holder'"))
-
-
-def _holder_id(db) -> int:
-    return db.execute(text("SELECT id FROM accounts WHERE name = 'zz49 holder'")).scalar_one()
-
 
 def _make_transaction(db) -> int:
     """Insert a minimal transaction row; return its id."""
@@ -85,20 +43,6 @@ def _make_transaction(db) -> int:
     db.commit()
     db.refresh(tx)
     return tx.id
-
-
-def _make_account(db, name: str = "Test Account WTT") -> int:
-    from backend.models import Account
-    # Clean up leftover from a prior run
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type="liquid", currency="IDR")
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
 
 
 def _make_holding(db) -> int:
@@ -288,7 +232,6 @@ def test_propose_edit_holding_creates_proposal(db_session):
     """propose_edit_holding creates a proposal; original holding untouched."""
     from backend.tools import propose_edit_holding
     from backend.models import Holding, Proposal
-    from decimal import Decimal
     from uuid import UUID
 
     h_id = _make_holding(db_session)
@@ -387,19 +330,6 @@ def test_propose_merge_category_creates_proposal(db_session):
 # ---------------------------------------------------------------------------
 # D-12: Platform write helpers (apply_add_platform / apply_delete_platform)
 # ---------------------------------------------------------------------------
-
-
-def _make_platform(db, name: str = "Test Platform WTT", kind: str | None = "brokerage") -> int:
-    from backend.models import Platform
-    existing = db.query(Platform).filter(Platform.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    plat = Platform(name=name, kind=kind)
-    db.add(plat)
-    db.commit()
-    db.refresh(plat)
-    return plat.id
 
 
 def test_apply_add_platform_creates_row_and_audit(db_session):
@@ -528,14 +458,6 @@ def test_apply_delete_platform_reassigns_holdings(db_session):
 
 def test_post_platforms_requires_api_key(client, api_key):
     """POST /platforms without the key → 401; with the key → 201 and the row."""
-    from backend.db import engine
-
-    # Skip cleanly when Postgres is down (mirrors db_available)
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
 
     name = "AuthCheckPlatformWTT"
     from backend.db import SessionLocal
@@ -607,33 +529,13 @@ def _cleanup_fx_usd_idr(db, *iso_dates: str) -> None:
     db.commit()
 
 
-def _cleanup_ticker(db, ticker: str) -> None:
-    """Remove any holding/events/price_cache/audit rows for a ticker."""
-    from backend.models import Holding, PortfolioEvent, PriceCache, AuditLog
-
-    hids = [h.id for h in db.query(Holding).filter(Holding.ticker == ticker).all()]
-    if hids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "holding", AuditLog.entity_id.in_(hids)
-        ).delete(synchronize_session=False)
-    eids = [e.id for e in db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).all()]
-    if eids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "portfolio_event", AuditLog.entity_id.in_(eids)
-        ).delete(synchronize_session=False)
-    db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).delete(synchronize_session=False)
-    db.query(Holding).filter(Holding.ticker == ticker).delete(synchronize_session=False)
-    db.query(PriceCache).filter(PriceCache.ticker == ticker).delete(synchronize_session=False)
-    db.commit()
-
-
 def test_apply_add_portfolio_event_audits_and_recomputes(db_session):
     """apply_add_portfolio_event inserts a portfolio_events row (INV-07), writes
     one AuditLog(entity="portfolio_event"), and recomputes the holding's
     qty/avg_cost from the ledger (D-01)."""
     from decimal import Decimal
     from backend.writes import apply_add_portfolio_event
-    from backend.models import PortfolioEvent, Holding, AuditLog
+    from backend.models import PortfolioEvent, Holding
 
     ticker = "EVTTEST01"
     _cleanup_ticker(db_session, ticker)
@@ -767,13 +669,6 @@ def test_apply_add_portfolio_event_same_ticker_two_platforms_independent(db_sess
 def test_portfolio_event_rejects_unknown_type(client, api_key):
     """POST /portfolio-events with event_type 'gift' → 422 at the schema
     boundary, BEFORE any recompute runs (T-05-03-EVT)."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     r = client.post(
         "/portfolio-events",
         json={"ticker": "GIFTTEST", "event_type": "gift",
@@ -822,7 +717,7 @@ def test_apply_edit_and_delete_holding_audit(db_session):
     """apply_edit_holding and apply_delete_holding (D-03 direct override) each
     write one AuditLog(entity="holding") row."""
     from backend.writes import apply_add_holding, apply_edit_holding, apply_delete_holding
-    from backend.models import Holding, AuditLog
+    from backend.models import Holding
 
     ticker = "OVERRIDE01"
     _cleanup_ticker(db_session, ticker)
@@ -1101,7 +996,7 @@ def test_investments_summary_grouped_payload(db_session):
     'unassigned' group."""
     from decimal import Decimal
     from backend.portfolio import portfolio_summary
-    from backend.models import Platform, PriceCache
+    from backend.models import PriceCache
 
     ticker = "SUMMARY01"
     _cleanup_ticker(db_session, ticker)
@@ -1205,13 +1100,6 @@ def test_create_holding_duplicate_ticker_platform_returns_422(client, api_key):
     returns a clean 422 (composite unique constraint), not a raw 500 from an
     uncaught IntegrityError. Quick 260711-rb2: uniqueness key is now
     (ticker, platform_id), not ticker alone."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     from backend.db import SessionLocal
     from backend.models import Holding, Platform
 
@@ -1258,13 +1146,6 @@ def test_create_holding_missing_platform_id_returns_422(client, api_key):
 def test_create_holding_same_ticker_two_platforms_both_created(client, api_key):
     """POST /holdings with the SAME ticker on two DIFFERENT platforms → both
     return 201, not a 422 (position identity is (ticker, platform_id))."""
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-
     from backend.db import SessionLocal
     from backend.models import Holding, Platform
 
@@ -1462,7 +1343,7 @@ def test_apply_add_holding_cash_and_gold_pass_through(db_session):
     pass-through, no code change expected, proven here)."""
     from decimal import Decimal
     from backend.writes import apply_add_holding
-    from backend.models import Holding, AuditLog
+    from backend.models import AuditLog
 
     t_cash = "HLDCASH01"
     t_gold = "HLDGOLD01"
@@ -1519,25 +1400,6 @@ def test_apply_add_holding_cash_and_gold_pass_through(db_session):
 # to fail RED (ImportError/AttributeError/TypeError/DID-NOT-RAISE) until
 # plans 13-03/04/05 implement it to GREEN. Do not implement writes.py here.
 # ---------------------------------------------------------------------------
-
-
-def _cleanup_account(db, name: str) -> None:
-    """Remove an account and every dependent transaction/audit-log row
-    (mirrors `_cleanup_ticker`'s shape for the account side, T-13-08)."""
-    from backend.models import Account, Transaction, AuditLog
-
-    acc = db.query(Account).filter(Account.name == name).first()
-    if acc is None:
-        return
-    tx_ids = [t.id for t in db.query(Transaction).filter(Transaction.account_id == acc.id).all()]
-    if tx_ids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "transaction", AuditLog.entity_id.in_(tx_ids)
-        ).delete(synchronize_session=False)
-        db.query(Transaction).filter(Transaction.id.in_(tx_ids)).delete(synchronize_session=False)
-    db.query(AuditLog).filter(AuditLog.entity == "account", AuditLog.entity_id == acc.id).delete()
-    db.delete(acc)
-    db.commit()
 
 
 def test_apply_add_transfer_pairs_both_legs(db_session):

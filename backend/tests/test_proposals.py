@@ -14,39 +14,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from backend.main import app
+from backend.tests.account_helpers import (  # noqa: F401  (_holder_account is an autouse fixture)
+    _cleanup_account, _cleanup_platform, _cleanup_ticker, _holder_account, _holder_id, _make_account,
+)
+
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 # ---------------------------------------------------------------------------
 # DB + auth fixtures
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
 
 # Use module-level client to avoid re-importing; api_key fixture patches auth
 @pytest.fixture(scope="module")
@@ -67,26 +44,6 @@ def api_key(monkeypatch: pytest.MonkeyPatch) -> str:
 # ---------------------------------------------------------------------------
 # Seed helpers
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(scope="module", autouse=True)
-def _holder_account(db_available):
-    """An account the admin owns, for the records these tests seed: a record belongs to a visible
-    account (49-03), so one with no account answers 404. Removed with its records after the module."""
-    from backend.db import engine
-
-    with engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES "
-            "('zz49 holder', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
-    yield
-    with engine.begin() as c:
-        c.execute(text("DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE name = 'zz49 holder')"))
-        c.execute(text("DELETE FROM accounts WHERE name = 'zz49 holder'"))
-
-
-def _holder_id(db) -> int:
-    return db.execute(text("SELECT id FROM accounts WHERE name = 'zz49 holder'")).scalar_one()
-
 
 def _make_transaction(db) -> int:
     from backend.models import Transaction
@@ -761,65 +718,6 @@ def test_get_proposals_excludes_token(client, api_key, db_session, authed):
 # fail RED (ImportError) until Plan 14-02 registers the tools. Do not wire
 # tools.py/query.py/main.py here.
 # ---------------------------------------------------------------------------
-
-
-def _make_account(db, name: str) -> int:
-    from backend.models import Account
-    existing = db.query(Account).filter(Account.name == name).first()
-    if existing:
-        db.delete(existing)
-        db.commit()
-    acc = Account(name=name, type="liquid", currency="IDR")
-    db.add(acc)
-    db.commit()
-    db.refresh(acc)
-    return acc.id
-
-
-def _cleanup_account(db, name: str) -> None:
-    """Remove an account and every dependent transaction/audit-log row
-    (mirrors test_write_tools.py's _cleanup_account)."""
-    from backend.models import Account, AuditLog, Transaction
-    acc = db.query(Account).filter(Account.name == name).first()
-    if acc is None:
-        return
-    tx_ids = [t.id for t in db.query(Transaction).filter(Transaction.account_id == acc.id).all()]
-    if tx_ids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "transaction", AuditLog.entity_id.in_(tx_ids)
-        ).delete(synchronize_session=False)
-        db.query(Transaction).filter(Transaction.id.in_(tx_ids)).delete(synchronize_session=False)
-    db.query(AuditLog).filter(AuditLog.entity == "account", AuditLog.entity_id == acc.id).delete()
-    db.delete(acc)
-    db.commit()
-
-
-def _cleanup_ticker(db, ticker: str) -> None:
-    """Remove any holding/events/price_cache/audit rows for a ticker (mirrors
-    test_write_tools.py's _cleanup_ticker)."""
-    from backend.models import AuditLog, Holding, PortfolioEvent, PriceCache
-    hids = [h.id for h in db.query(Holding).filter(Holding.ticker == ticker).all()]
-    if hids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "holding", AuditLog.entity_id.in_(hids)
-        ).delete(synchronize_session=False)
-    eids = [e.id for e in db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).all()]
-    if eids:
-        db.query(AuditLog).filter(
-            AuditLog.entity == "portfolio_event", AuditLog.entity_id.in_(eids)
-        ).delete(synchronize_session=False)
-    db.query(PortfolioEvent).filter(PortfolioEvent.ticker == ticker).delete(synchronize_session=False)
-    db.query(Holding).filter(Holding.ticker == ticker).delete(synchronize_session=False)
-    db.query(PriceCache).filter(PriceCache.ticker == ticker).delete(synchronize_session=False)
-    db.commit()
-
-
-def _cleanup_platform(db, platform_id: int) -> None:
-    from backend.models import Platform
-    plat = db.get(Platform, platform_id)
-    if plat is not None:
-        db.delete(plat)
-        db.commit()
 
 
 def test_confirm_transfer_writes_both_legs(client, api_key, db_session):
