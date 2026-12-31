@@ -131,3 +131,29 @@ def test_stale_proposal_keeps_a_newer_date(authed, write_world):
     after = row("transactions", t)
     assert (after["date"], after["notes"]) == (moved, "zz note")
     assert "date" not in last_audit(t)
+
+
+def test_reparenting_a_category_moves_the_kind_of_its_whole_subtree():
+    from backend.models import Category
+    from backend.writes import apply_edit_category
+
+    with SessionLocal() as db:  # never committed
+        def cat(name, kind, parent=None):
+            c = Category(name=f"zz subtree {name}", kind=kind, color="#000000", parent_id=parent)
+            db.add(c)
+            db.flush()
+            return c
+
+        income, expense = cat("income", "income"), cat("expense", "expense")
+        mid = cat("mid", "expense", expense.id)
+        leaf = cat("leaf", "expense", mid.id)
+        other = cat("other", "expense", expense.id)
+        apply_edit_category(db, mid.id, {"parent_id": income.id}, None)
+        db.flush()
+        db.expire_all()
+        assert [c.kind for c in (mid, leaf, other, expense)] == ["income", "income", "expense", "expense"]
+        # Back to a root of its own, with a new kind.
+        apply_edit_category(db, mid.id, {"parent_id": None, "kind": "expense"}, None)
+        db.flush()
+        db.expire_all()
+        assert [c.kind for c in (mid, leaf)] == ["expense", "expense"]

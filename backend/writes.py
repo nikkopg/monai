@@ -1844,7 +1844,8 @@ def apply_edit_category(db: Session, cat_id: int, after: dict, before: dict | No
 
     cat.name = new_name
     cat.parent_id = new_parent_id
-    cat.kind = new_kind
+    if reparenting:  # a whole subtree shares its root's kind (D-03)
+        db.execute(update(Category).where(Category.id.in_(_descendant_ids(db, cat_id))).values(kind=new_kind))
     if "color" in after:
         cat.color = after["color"]
     if "icon" in after:
