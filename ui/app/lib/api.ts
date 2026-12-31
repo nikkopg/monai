@@ -40,6 +40,20 @@ export async function extractDetail(r: Response): Promise<string> {
   return detail;
 }
 
+// Send a write and report how it went: null on success, else the message to show.
+// A failed connection comes back as its own message too, so callers need no try/catch.
+export async function send(url: string, method: "POST" | "PUT" | "PATCH" | "DELETE", body?: unknown): Promise<string | null> {
+  try {
+    const r = await fetch(url, {
+      method,
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    return r.ok ? null : await extractDetail(r);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
 // IDR-style whole-number formatting (no decimals) — the app is single-currency
 // IDR, which has no sub-unit.
 export const fmtPlain = (n: number) =>

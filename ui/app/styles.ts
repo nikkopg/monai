@@ -176,3 +176,31 @@ export const notice: React.CSSProperties = {
   fontSize: "var(--fs-xs, 12px)",
   lineHeight: 1.5,
 };
+
+// Borderless text button (Cancel in dialogs).
+export const btnText: React.CSSProperties = {
+  background: "transparent",
+  color: tokens.color.muted,
+  border: "none",
+  padding: "8px 16px",
+  fontSize: "var(--fs-body, 14px)",
+  cursor: "pointer",
+};
+
+// Serif page heading (Overview, Records, Investments).
+export const pageTitle: React.CSSProperties = {
+  fontFamily: tokens.font.serif,
+  fontWeight: 400,
+  fontSize: "var(--fs-title, 40px)",
+  margin: 0,
+  letterSpacing: "-.5px",
+};
+
+// Chart tooltip box. Custom tooltips add `padding: "8px 10px", lineHeight: 1.5`; recharts sets its own.
+export const chartTooltip: React.CSSProperties = {
+  background: tokens.color.card,
+  border: `1px solid ${tokens.color.border2}`,
+  borderRadius: 10,
+  fontSize: "var(--fs-xs, 12px)",
+  color: tokens.color.text,
+};

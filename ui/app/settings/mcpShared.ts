@@ -1,5 +1,7 @@
 import { tokens, btn, btnGhost } from "../styles";
 
+export { extractDetail as errDetail } from "../lib/api";
+
 // Shared types and style objects for the Settings "External MCP servers" card
 // (phase 41, plan 09; contract: 41-UI-SPEC.md section A). Same look as
 // SkillsCard.tsx; kept in one place because the card, the form and the tool
@@ -104,18 +106,6 @@ export const warmBox: React.CSSProperties = {
   borderRadius: tokens.radius.sm,
   overflowWrap: "anywhere",
 };
-
-/** `detail` string from an error body (or the first validation message), else `HTTP {status}`. */
-export async function errDetail(r: Response): Promise<string> {
-  try {
-    const d = (await r.json())?.detail;
-    if (typeof d === "string") return d;
-    if (Array.isArray(d) && typeof d[0]?.msg === "string") return d[0].msg;
-  } catch {
-    // keep the status-based detail
-  }
-  return `HTTP ${r.status}`;
-}
 
 export const serverUrl = (id: string) => `/api/mcp-servers/${encodeURIComponent(id)}`;
 
