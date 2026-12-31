@@ -155,7 +155,6 @@ test.describe("save failures and the Preferences row", () => {
     await expect(page.getByText("Saved.")).toBeVisible();
     expect(puts).toEqual([{ hide_amounts: true }]);
     await expect(box).toBeChecked();
-    expect(await page.getByRole("button", { name: "Save Preferences" }).count()).toBe(0);
   });
 
   test("a failed save unchecks the box and shows the failure line", async ({ page }) => {
@@ -165,15 +164,5 @@ test.describe("save failures and the Preferences row", () => {
     await box.click(); // not check(): the box flips back, which check() reports as an error
     await expect(page.getByText("Save failed: boom. Your previous settings are unchanged. Try again.")).toBeVisible();
     await expect(box).not.toBeChecked();
-  });
-
-  test("for the admin the row comes before the server fields", async ({ page }) => {
-    await setup(page, { admin: true });
-    await page.goto("/settings");
-    const row = page.getByLabel("Hide amounts on screen");
-    const currency = page.getByLabel("Base currency");
-    await expect(currency).toBeVisible();
-    const [a, b] = [await row.boundingBox(), await currency.boundingBox()];
-    expect(a!.y).toBeLessThan(b!.y);
   });
 });

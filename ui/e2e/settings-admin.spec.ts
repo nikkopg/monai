@@ -42,9 +42,9 @@ async function boot(page: Page, init: Partial<Mock> = {}, isAdmin = true): Promi
     if (m.meDelayMs) await new Promise((res) => setTimeout(res, m.meDelayMs));
     return r.fulfill({ json: { username: isAdmin ? "alex" : "sam", display_name: null, is_admin: isAdmin } });
   });
-  // the server nulls the two admin-only fields for a non-admin (D-18)
+  // the server nulls the admin-only model for a non-admin (D-18)
   await page.route("**/api/settings", (r) =>
-    r.fulfill({ json: { llm_model: isAdmin ? "zz-model" : null, base_currency: "IDR", price_data_source: isAdmin ? "coingecko" : null } }));
+    r.fulfill({ json: { llm_model: isAdmin ? "zz-model" : null } }));
   await page.route("**/api/categories", (r) => r.fulfill({ json: m.categories }));
   await page.route("**/api/admin/users", (r) =>
     m.usersStatus === 200 ? r.fulfill({ json: m.users }) : r.fulfill({ status: m.usersStatus, json: { detail: "boom" } }));
@@ -350,9 +350,6 @@ test.describe("/settings People card", () => {
       await boot(page, { categories: TREE }, false);
       await expect(h2(page, "Preferences")).toBeVisible();
       for (const name of ["Model", "People", "Activity", "External MCP servers"]) await expect(h2(page, name)).toHaveCount(0);
-      await expect(page.getByText("Base currency")).toHaveCount(0);
-      await expect(page.getByText("Price data source")).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "Save Preferences" })).toHaveCount(0);
       await expect(page.getByText("Couldn't load settings")).toHaveCount(0);
       await expect(page.getByText(SUB_NON_ADMIN)).toBeVisible();
       await expect(page.getByRole("button", { name: "Add category" })).toBeVisible();
@@ -362,12 +359,9 @@ test.describe("/settings People card", () => {
       await expect(page.getByRole("button", { name: "Category options: ZZ Leaf", exact: true })).toHaveCount(0);
     });
 
-    test("the admin keeps Model, the admin Preferences fields and the full category menu", async ({ page }) => {
+    test("the admin keeps Model and the full category menu", async ({ page }) => {
       await boot(page, { categories: TREE });
       for (const name of ["Model", "People", "Activity", "Preferences"]) await expect(h2(page, name)).toBeVisible();
-      await expect(page.getByText("Base currency")).toBeVisible();
-      await expect(page.getByText("Price data source")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Save Preferences" })).toBeVisible();
       await expect(page.getByText(SUB_ADMIN)).toBeVisible();
       await page.getByRole("button", { name: "Category options: ZZ Top", exact: true }).click();
       await expect(page.getByRole("menuitem")).toHaveText(["Add subcategory", "Edit", "Merge into…", "Delete"]);

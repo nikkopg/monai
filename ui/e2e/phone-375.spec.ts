@@ -494,7 +494,7 @@ async function mockSettings(page: Page) {
   await page.route(
     "**/api/settings",
     get({
-      llm_model: "zz-model", base_currency: "IDR", price_data_source: "coingecko",
+      llm_model: "zz-model",
     }),
   );
 }
@@ -1294,7 +1294,7 @@ test.describe("antislop 001 T3 (261120-r0k)", () => {
     await mockSettings(page);
     await page.goto("/settings");
     await expect(page.locator(".cat-row").first()).toBeVisible();
-    for (const name of ["Model", "Base currency", "Price data source", "Import CSV"])
+    for (const name of ["Model", "Import CSV"])
       await expect(page.getByLabel(name, { exact: true })).toHaveCount(1);
   });
 });
@@ -1324,7 +1324,7 @@ test.describe("antislop 001 T4 (261120-r0k)", () => {
     await mockSettings(page);
     await page.goto("/settings");
     await expect(page.locator(".cat-row").first()).toBeVisible();
-    for (const name of ["Save Model", "Save Preferences"]) expect(await hits44(page.getByRole("button", { name }))).toBe(true);
+    expect(await hits44(page.getByRole("button", { name: "Save Model" }))).toBe(true);
     expect(await hits44(page.getByRole("button", { name: /^Category options: / }).first())).toBe(true);
 
     await mockPlatform(page);
