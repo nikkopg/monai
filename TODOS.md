@@ -130,18 +130,6 @@ The open-work list. `ARCHITECTURE.md` holds *decisions*; this holds *open work*.
 **Depends on:** None
 **Blocks:** Capture Inbox slice 4 (Wallet cutover)
 
-### Proxy hardening: session before key injection
-
-**What:** Require a per-browser UI session (e.g. a signed httpOnly cookie set by a local login or a one-time pairing link) before the Next.js proxy injects `MONAI_API_KEY` or `MONAI_APPROVER_KEY`.
-
-**Why:** The proxy adds keys to every request with no caller check, so any local process that can reach `127.0.0.1:3001` gets full write and approve. That includes a shell-capable AI agent, which can bypass the Capture Inbox MCP confirm-code gate.
-
-**Context:** Start at `ui/app/api/[...proxy]/route.ts` (`headers.set("MONAI_API_KEY", API_KEY)`). Binding to 127.0.0.1 stays the outer control. Recorded by the Capture Inbox eng review (D13).
-
-**Effort:** M
-**Priority:** P2
-**Depends on:** `MONAI_APPROVER_KEY` (Capture Inbox slice 1)
-
 ### DESIGN.md for the paper system
 
 **What:** Run /design-consultation to write a DESIGN.md that captures the paper tokens in `ui/app/styles.ts` plus standing rules: the component map, status shown in words with no colored stripes, and the batch/check vocabulary.
@@ -424,3 +412,16 @@ filtering. See `ARCHITECTURE.md`.
 **Effort:** S
 **Priority:** P2
 **Completed:** v1.4 (2026-10-03)
+
+### Proxy hardening: session before key injection
+
+**What:** Require a per-browser UI session (e.g. a signed httpOnly cookie set by a local login or a one-time pairing link) before the Next.js proxy injects `MONAI_API_KEY` or `MONAI_APPROVER_KEY`.
+
+**Why:** The proxy adds keys to every request with no caller check, so any local process that can reach `127.0.0.1:3001` gets full write and approve. That includes a shell-capable AI agent, which can bypass the Capture Inbox MCP confirm-code gate.
+
+**Context:** Start at `ui/app/api/[...proxy]/route.ts` (`headers.set("MONAI_API_KEY", API_KEY)`). Binding to 127.0.0.1 stays the outer control. Recorded by the Capture Inbox eng review (D13).
+
+**Effort:** M
+**Priority:** P2
+**Depends on:** `MONAI_APPROVER_KEY` (Capture Inbox slice 1)
+**Completed:** Phase 46 (2026-11): the proxy refuses requests without a session cookie before adding any key, and the backend identifies the user from the session on every route.

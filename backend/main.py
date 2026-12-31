@@ -67,8 +67,11 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastmcp.utilities.lifespan import combine_lifespans
@@ -77,12 +80,22 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from backend import auth, ext_calls
+from backend import auth, ext_calls, scope, users
 from backend.attachments import MAX_UPLOAD_BYTES
 from backend.attachments_api import router as attachments_router
+from backend.admin_api import router as admin_router
+from backend.auth_api import router as auth_router
 from backend.skills_api import router as skills_router
 from backend.mcp_client_api import router as mcp_client_router
-from backend.auth import optional_approver, require_api_key, require_approver_key, require_reject_scope
+from backend.auth import (
+    current_user,
+    optional_approver,
+    require_admin,
+    require_api_key,
+    require_approver_key,
+    require_reject_scope,
+    require_session,
+)
 from backend.mcp_server import build_mcp
 from backend.db import get_session, get_session_sync
 from backend.importer import import_csv_text
@@ -97,12 +110,14 @@ from backend.portfolio import portfolio_summary as compose_portfolio_summary
 from backend.proposals import ALL_SKIPPED_MSG, expire_stale, transition
 from backend.portfolio import value_history_series
 from backend.writes import (
+    COUPON_CATEGORY,
     apply_add_account,
     apply_add_balance_adjustment,
     apply_add_category,
     apply_add_coupon,
     apply_add_funded_buy,
     apply_add_funded_sell,
+    apply_add_member,
     apply_delete_closed_position,
     apply_edit_closed_position,
     _closed_snapshot,
@@ -125,9 +140,13 @@ from backend.writes import (
     apply_edit_portfolio_event,
     apply_edit_transaction,
     apply_merge_category,
+    apply_remove_member,
     apply_rename_category,
     apply_set_price,
     _portfolio_event_snapshot,
+    _refuse_locked_leg,
+    _require_deletable_account,
+    SHARE_OWNER_ONLY,
 )
 from backend.schemas import (
     AccountCreate,
@@ -147,6 +166,7 @@ from backend.schemas import (
     ClosedPositionOut,
     ClosedPositionUpdate,
     ConfirmRequest,
+    DirectoryUserOut,
     RowSkipRequest,
     FundedBuyCreate,
     FundedSellCreate,
@@ -154,6 +174,8 @@ from backend.schemas import (
     HoldingCreate,
     HoldingOut,
     HoldingUpdate,
+    MemberAdd,
+    MembersOut,
     NetWorth,
     NetWorthHistoryResponse,
     PlatformCreate,
@@ -176,6 +198,7 @@ from backend.schemas import (
     TransactionOut,
     TransactionUpdate,
     TransferCreate,
+    SharePreviewOut,
     ValueHistoryResponse,
 )
 from backend.tools import (
@@ -185,6 +208,8 @@ from backend.tools import (
     _descendant_ids,
     _find_category_node,
     _flow_totals,
+    coupon_of_other,
+    merchant_mask,
     _monthly_trend,
     _spending_by_category,
 )
@@ -291,8 +316,13 @@ async def mcp_api_key_guard(request: Request, call_next):
     new secret, no hand-rolled comparison. Accepts either the existing
     MONAI_API_KEY header or `Authorization: Bearer <key>` (same secret) for
     client-agnostic MCP clients (RESEARCH A2). Never logs the header value.
+    MCP is pinned to the admin, so X-Monai-Session or X-Monai-User on /mcp is a
+    confused or forged client and is refused with 401 (Phase 46). MCP is pinned to the admin,
+    so the guard puts the admin in context for every MCP tool (Phase 47 D-15b).
     """
-    if request.url.path.startswith("/mcp"):
+    # exactly /mcp and /mcp/...: /mcp-servers is a session route, not the MCP endpoint
+    path = request.url.path
+    if path == "/mcp" or path.startswith("/mcp/"):
         if not auth._CONFIGURED_KEY:
             return JSONResponse(
                 {"detail": "Server misconfigured: MONAI_API_KEY env var is not set"},
@@ -305,6 +335,12 @@ async def mcp_api_key_guard(request: Request, call_next):
                 key = auth_header[7:]
         if not auth.key_ok(key):
             return JSONResponse({"detail": "Invalid or missing API key"}, status_code=401)
+        if "x-monai-session" in request.headers or "x-monai-user" in request.headers:
+            return JSONResponse({"detail": "MCP does not accept a user session or user id"}, status_code=401)
+        admin = await run_in_threadpool(users.principal_for, None)
+        if admin is None:
+            return JSONResponse({"detail": "No active admin"}, status_code=503)
+        scope.CURRENT_USER_ID.set(admin.user_id)
     return await call_next(request)
 
 
@@ -329,8 +365,29 @@ async def upload_size_guard(request: Request, call_next):
 
 app.mount("/mcp", mcp_app)
 app.include_router(attachments_router)
+app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(skills_router)
 app.include_router(mcp_client_router)
+
+
+@app.exception_handler(scope.NotFound)
+def _not_found(request: Request, exc: scope.NotFound):
+    """A row that is missing or not visible answers one 404 shape (D-03)."""
+    return JSONResponse({"detail": str(exc)}, status_code=404)
+
+
+class DecidedConflict(Exception):
+    """A person already confirmed or rejected this proposal; `body` names them (D-08)."""
+
+    def __init__(self, body: dict):
+        super().__init__(body["detail"])
+        self.body = body
+
+
+@app.exception_handler(DecidedConflict)
+def _decided_conflict_response(request: Request, exc: DecidedConflict):
+    return JSONResponse(exc.body, status_code=409)  # detail stays a string; status and decided_by ride beside it
 
 
 @app.get("/health")
@@ -338,16 +395,47 @@ def health():
     return {"status": "ok"}
 
 
-@app.get("/accounts", response_model=list[AccountOut], dependencies=[Depends(require_api_key)])
+@app.get("/accounts", response_model=list[AccountOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_accounts(db: Session = Depends(get_session)):
-    return db.query(Account).order_by(Account.name).all()
+    accounts = (
+        db.query(Account)
+        .filter(Account.id.in_(scope.visible_account_ids()))
+        .order_by(Account.name)
+        .all()
+    )
+    ids = [a.id for a in accounts]
+    # Per-account lookups for the returned ids, not totals, so a join cannot double anything.
+    owners = dict(db.execute(
+        text("SELECT a.id, u.username FROM accounts a JOIN users u ON u.id = a.owner_user_id WHERE a.id = ANY(:ids)"),
+        {"ids": ids}).all())
+    members: dict[int, list[str]] = {i: [] for i in ids}
+    inactive: dict[int, list[str]] = {i: [] for i in ids}
+    for acc_id, name, active in db.execute(
+        text("SELECT m.account_id, u.username, u.is_active FROM account_members m JOIN users u ON u.id = m.user_id "
+             "WHERE m.account_id = ANY(:ids)"), {"ids": ids}):
+        members[acc_id].append(name)
+        if not active:
+            inactive[acc_id].append(name)
+    me = scope.current_user_id()
+    return [
+        AccountOut(id=a.id, name=a.name, type=a.type, currency=a.currency, is_owner=a.owner_user_id == me,
+                   owner_username=owners.get(a.id), member_usernames=sorted(members[a.id]),
+                   inactive_member_usernames=sorted(inactive[a.id]))
+        for a in accounts
+    ]
 
 
-@app.post("/accounts", response_model=AccountOut, status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/accounts", response_model=AccountOut, status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_account(payload: AccountCreate, db: Session = Depends(get_session)):
-    """Create an account (CASH-05). Routed through apply_add_account (audited)."""
+    """Create an account (CASH-05). Routed through apply_add_account (audited).
+
+    A non-zero opening_balance adds an Adjustment dated today (ONB-01), so it never counts as
+    income. Both rows land in one commit: a refusal leaves neither.
+    """
     try:
-        acc = apply_add_account(db, payload.model_dump(mode="json"))
+        acc = apply_add_account(db, payload.model_dump(mode="json", exclude={"opening_balance"}))
+        if payload.opening_balance:
+            apply_add_balance_adjustment(db, acc.id, payload.opening_balance)
         db.commit()
     except ValueError as e:
         db.rollback()
@@ -358,12 +446,10 @@ def create_account(payload: AccountCreate, db: Session = Depends(get_session)):
     return acc
 
 
-@app.put("/accounts/{account_id}", response_model=AccountOut, dependencies=[Depends(require_api_key)])
+@app.put("/accounts/{account_id}", response_model=AccountOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_account(account_id: int, payload: AccountUpdate, db: Session = Depends(get_session)):
     """Partial-update an account (CASH-05). Only supplied fields change."""
-    acc = db.get(Account, account_id)
-    if acc is None:
-        raise HTTPException(status_code=404, detail=f"Account {account_id} not found")
+    acc = scope.require_account(db, account_id)
     before = {"id": acc.id, "name": acc.name, "type": acc.type, "currency": acc.currency}
     try:
         apply_edit_account(db, account_id, payload.model_dump(mode="json", exclude_none=True), before)
@@ -376,7 +462,100 @@ def update_account(account_id: int, payload: AccountUpdate, db: Session = Depend
     return acc
 
 
-@app.post("/accounts/{account_id}/adjust-balance", status_code=201, dependencies=[Depends(require_api_key)])
+def _members_out(db: Session, acc: Account) -> MembersOut:
+    """The account's owner and members by id and username, members sorted by username (D-08)."""
+    rows = db.execute(
+        text("SELECT u.id, u.username, u.is_active FROM users u WHERE u.id = :o "
+             "UNION ALL SELECT u.id, u.username, u.is_active FROM account_members m JOIN users u ON u.id = m.user_id "
+             "WHERE m.account_id = :a"),
+        {"o": acc.owner_user_id, "a": acc.id},
+    ).all()
+    owner = next(r for r in rows if r.id == acc.owner_user_id)  # by id: no ORDER BY, so no row order
+    members = sorted((r for r in rows if r.id != owner.id), key=lambda r: r.username)
+    return MembersOut(owner={"id": owner.id, "username": owner.username, "is_active": owner.is_active},
+                      members=[{"id": r.id, "username": r.username, "is_active": r.is_active} for r in members])
+
+
+@app.post("/accounts/{account_id}/members", response_model=MembersOut, status_code=201,
+          dependencies=[Depends(require_api_key), Depends(current_user)])
+def add_account_member(account_id: int, payload: MemberAdd, db: Session = Depends(get_session)):
+    """Owner shares a bank or cash account with one active user (SHARE-01, D-08)."""
+    try:
+        apply_add_member(db, account_id, payload.user_id)
+        db.commit()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(e))
+    except IntegrityError:  # a concurrent share got past the checks first, or migration 027's guard refused
+        db.rollback()
+        raise HTTPException(status_code=422, detail="That person already has access, or this account can't be shared")
+    from backend.query import reset_engine
+    reset_engine()
+    return _members_out(db, scope.require_account(db, account_id))
+
+
+@app.delete("/accounts/{account_id}/members/{user_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
+def remove_account_member(account_id: int, user_id: int, db: Session = Depends(get_session)):
+    """The owner removes a member, or a member leaves (SHARE-03, SHARE-04, D-08).
+    A member who left can no longer read the list, so that answer is a bare status."""
+    acc = scope.require_account(db, account_id)
+    by_owner = acc.owner_user_id == scope.current_user_id()
+    try:
+        apply_remove_member(db, account_id, user_id)
+        db.commit()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(e))
+    from backend.query import reset_engine
+    reset_engine()
+    return _members_out(db, acc) if by_owner else {"status": "left"}
+
+
+@app.get("/accounts/{account_id}/members", response_model=MembersOut, dependencies=[Depends(require_api_key), Depends(current_user)])
+def list_account_members(account_id: int, db: Session = Depends(get_session)):
+    return _members_out(db, scope.require_account(db, account_id))
+
+
+@app.get("/accounts/{account_id}/members/preview", response_model=SharePreviewOut,
+         dependencies=[Depends(require_api_key), Depends(current_user)])
+def preview_member_change(account_id: int, user_id: int, action: Literal["add", "remove"],
+                          db: Session = Depends(get_session)):
+    """What sharing or unsharing does to the chosen person's net worth (SHARE-07, D-14). Owner only.
+    Reads the account's own rows and nothing of the chosen person's accounts."""
+    from backend import fx
+
+    try:
+        acc = scope.require_owned_account(db, account_id, SHARE_OWNER_ONLY)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    is_active = db.execute(text("SELECT is_active FROM users WHERE id = :u"), {"u": user_id}).scalar()
+    if is_active is None or (action == "add" and not is_active):
+        raise HTTPException(status_code=422, detail="That person can't be found")
+    balance, count = db.execute(
+        text("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM transactions WHERE account_id = :a"), {"a": account_id}
+    ).one()
+    balance_idr = None
+    if acc.currency == fx.BASE or balance == 0:
+        balance_idr = balance if acc.currency == fx.BASE else Decimal(0)
+    else:
+        try:  # the same conversion account_balances uses; no rate means no figure, never the native number
+            balance_idr = fx.at_rate(balance, fx.spot_stale_ok(acc.currency, db)[0])
+        except fx.FxUnavailable:
+            pass
+    change = None if balance_idr is None else (balance_idr if action == "add" else -balance_idr) or Decimal(0)
+    return SharePreviewOut(account_id=account_id, currency=acc.currency, balance=balance, balance_idr=balance_idr,
+                           record_count=count, net_worth_change_idr=change)
+
+
+@app.get("/users/directory", response_model=list[DirectoryUserOut], dependencies=[Depends(require_api_key), Depends(current_user)])
+def users_directory(db: Session = Depends(get_session)):
+    """Ids and usernames of the other active people, for the share picker (D-10). Nothing else."""
+    rows = db.execute(text("SELECT id, username FROM users WHERE is_active AND id <> :uid ORDER BY username"),
+                      scope.uid_params()).all()
+    return [{"id": r.id, "username": r.username} for r in rows]
+
+
+@app.post("/accounts/{account_id}/adjust-balance", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def adjust_account_balance(account_id: int, payload: BalanceAdjustmentCreate, db: Session = Depends(get_session)):
     """Reconcile an account's derived balance to a target (ACCT-02, CHAT-09).
 
@@ -394,7 +573,7 @@ def adjust_account_balance(account_id: int, payload: BalanceAdjustmentCreate, db
     return {"transaction_id": tx.id, "amount": str(tx.amount)}
 
 
-@app.delete("/accounts/{account_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/accounts/{account_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_account(
     account_id: int,
     reassign_to: int | None = None,
@@ -413,9 +592,10 @@ def delete_account(
     The reassignment DECISION lives here; the reassignment WRITE lives in the
     audited helper (Open Question 2 — propose_delete_account stays block-only).
     """
-    acc = db.get(Account, account_id)
-    if acc is None:
-        raise HTTPException(status_code=404, detail=f"Account {account_id} not found")
+    try:
+        acc = _require_deletable_account(db, account_id)  # before the record count: the owner sees "stop sharing" first
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     before = {"id": acc.id, "name": acc.name, "type": acc.type, "currency": acc.currency}
 
     tx_count = int(
@@ -435,9 +615,6 @@ def delete_account(
                     "affected_count": tx_count,
                 },
             )
-        target = db.get(Account, reassign_to)
-        if target is None:
-            raise HTTPException(status_code=404, detail=f"Reassign target account {reassign_to} not found")
 
     try:
         reassigned = apply_delete_account(
@@ -459,12 +636,12 @@ def delete_account(
 # ---------------------------------------------------------------------------
 
 
-@app.get("/platforms", response_model=list[PlatformOut], dependencies=[Depends(require_api_key)])
+@app.get("/platforms", response_model=list[PlatformOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_platforms(db: Session = Depends(get_session)):
-    return db.query(Platform).order_by(Platform.name).all()
+    return db.query(Platform).filter(Platform.id.in_(scope.owned_platform_ids())).order_by(Platform.name).all()
 
 
-@app.post("/platforms", response_model=PlatformOut, status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/platforms", response_model=PlatformOut, status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_platform(payload: PlatformCreate, db: Session = Depends(get_session)):
     """Create an investment platform (INV-01). Routed through apply_add_platform (audited)."""
     try:
@@ -473,31 +650,36 @@ def create_platform(payload: PlatformCreate, db: Session = Depends(get_session))
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
+    except IntegrityError:  # the unique (owner, name) key is the only one this write can hit
+        db.rollback()
+        raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
     from backend.query import reset_engine
     reset_engine()
     return plat
 
 
-@app.put("/platforms/{platform_id}", response_model=PlatformOut, dependencies=[Depends(require_api_key)])
+@app.put("/platforms/{platform_id}", response_model=PlatformOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_platform(platform_id: int, payload: PlatformUpdate, db: Session = Depends(get_session)):
     """Partial-update a platform (INV-01). Only supplied fields change."""
-    plat = db.get(Platform, platform_id)
-    if plat is None:
-        raise HTTPException(status_code=404, detail=f"Platform {platform_id} not found")
+    plat = scope.require_platform(db, platform_id)
     before = {"id": plat.id, "name": plat.name, "kind": plat.kind, "currency": plat.currency}
     try:
         apply_edit_platform(db, platform_id, payload.model_dump(mode="json", exclude_none=True), before)
+        db.commit()
     except ValueError as e:
+        db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
+    except IntegrityError:  # the unique (owner, name) key is the only one this write can hit
+        db.rollback()
+        raise HTTPException(status_code=422, detail=f"A platform named '{payload.name}' already exists")
     db.refresh(plat)
     from backend.query import reset_engine
     reset_engine()
     return plat
 
 
-@app.delete("/platforms/{platform_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/platforms/{platform_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_platform(
     platform_id: int,
     reassign_to: int | None = None,
@@ -512,9 +694,7 @@ def delete_platform(
       source is deleted in ONE audited helper call (apply_delete_platform writes
       the single AuditLog row capturing the reassignment target + count).
     """
-    plat = db.get(Platform, platform_id)
-    if plat is None:
-        raise HTTPException(status_code=404, detail=f"Platform {platform_id} not found")
+    plat = scope.require_platform(db, platform_id)
     before = {"id": plat.id, "name": plat.name, "kind": plat.kind}
 
     holdings_count = int(
@@ -534,9 +714,7 @@ def delete_platform(
                     "affected_count": holdings_count,
                 },
             )
-        target = db.get(Platform, reassign_to)
-        if target is None:
-            raise HTTPException(status_code=404, detail=f"Reassign target platform {reassign_to} not found")
+        scope.require_platform(db, reassign_to)
         reassigned = apply_delete_platform(db, platform_id, before, reassign_to=reassign_to)
     else:
         reassigned = apply_delete_platform(db, platform_id, before)
@@ -547,7 +725,12 @@ def delete_platform(
     return {"status": "deleted", "reassigned": reassigned}
 
 
-@app.get("/platforms/{platform_id}/detail", dependencies=[Depends(require_api_key)])
+# Seconds a request waits for price sources. The button gets longer: it is a request to wait.
+PRICE_PAGE_BUDGET = 5
+PRICE_BUTTON_BUDGET = 15
+
+
+@app.get("/platforms/{platform_id}/detail", dependencies=[Depends(require_api_key), Depends(current_user)])
 def platform_detail(platform_id: int, db: Session = Depends(get_session)):
     """Scoped PnL detail for one platform (PLAT-01/D-05) — keyed read.
 
@@ -555,15 +738,17 @@ def platform_detail(platform_id: int, db: Session = Depends(get_session)):
     (subtotal + holdings with realized_pnl/unrealized_pnl/current_value) — no
     new response_model, matching PortfolioSummary.groups[i]'s own Decimal-
     passthrough convention. Lazy price refresh mirrors investments_summary's
-    idiom. Not registered in backend/tools.py TOOLS (D-05 — kept off the
+    idiom (the caller's own tickers, capped at PRICE_PAGE_BUDGET). Not registered in backend/tools.py TOOLS (D-05 — kept off the
     agent/MCP surface).
     """
-    platform = db.get(Platform, platform_id)
-    if platform is None:
-        raise HTTPException(status_code=404, detail=f"Platform {platform_id} not found")
+    try:
+        platform = scope.require_platform(db, platform_id)
+    except scope.NotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
     from backend.prices import refresh_all_prices
 
-    refresh_all_prices(db, force=False)  # only stale tickers (D-09), same idiom as investments_summary
+    # only stale tickers (D-09), same idiom as investments_summary
+    refresh_all_prices(db, force=False, platform_ids=scope.owned_platform_ids(), budget=PRICE_PAGE_BUDGET)
     db.commit()
     summary = compose_portfolio_summary(db, usd_view=True)
     group = next((g for g in summary["groups"] if g["platform_id"] == platform_id), None)
@@ -583,7 +768,7 @@ def platform_detail(platform_id: int, db: Session = Depends(get_session)):
 # ---------------------------------------------------------------------------
 
 
-@app.post("/portfolio-events", response_model=PortfolioEventOut, status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/portfolio-events", response_model=PortfolioEventOut, status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_portfolio_event(payload: PortfolioEventCreate, db: Session = Depends(get_session)):
     """Log a dividend (INV-07, D-01). Buys and sells need a liquid account: they go through
     POST /portfolio-events/funded-buy and /funded-sell, so this route returns 422 for them.
@@ -609,7 +794,7 @@ def create_portfolio_event(payload: PortfolioEventCreate, db: Session = Depends(
     return ev
 
 
-@app.get("/portfolio-events", response_model=list[PortfolioEventOut], dependencies=[Depends(require_api_key)])
+@app.get("/portfolio-events", response_model=list[PortfolioEventOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_portfolio_events(platform_id: int, db: Session = Depends(get_session)):
     """One platform's buy/sell/dividend event ledger, date-desc (PLAT-01/D-05)
     — keyed read. Reuses PortfolioEventOut directly, no new DTO. Not
@@ -618,7 +803,8 @@ def list_portfolio_events(platform_id: int, db: Session = Depends(get_session)):
     rows = (
         db.query(PortfolioEvent, Transaction.amount)
         .outerjoin(Transaction, Transaction.id == PortfolioEvent.transaction_id)
-        .filter(PortfolioEvent.platform_id == platform_id)
+        .filter(PortfolioEvent.platform_id == platform_id,
+                PortfolioEvent.platform_id.in_(scope.owned_platform_ids()))
         .order_by(desc(PortfolioEvent.date))
         .all()
     )
@@ -631,12 +817,10 @@ def list_portfolio_events(platform_id: int, db: Session = Depends(get_session)):
     return out
 
 
-@app.put("/portfolio-events/{event_id}", response_model=PortfolioEventOut, dependencies=[Depends(require_api_key)])
+@app.put("/portfolio-events/{event_id}", response_model=PortfolioEventOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_portfolio_event(event_id: int, payload: PortfolioEventUpdate, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Partial-update a buy/sell/dividend event; its linked cash leg and the holding follow."""
-    ev = db.get(PortfolioEvent, event_id)
-    if ev is None:
-        raise HTTPException(status_code=404, detail=f"Portfolio event {event_id} not found")
+    ev = scope.require_portfolio_event(db, event_id)
     before = _portfolio_event_snapshot(ev)
     after = payload.model_dump(mode="json", exclude_none=True)  # MoneyDecimal -> float, safe for AuditLog JSON
     try:
@@ -648,16 +832,14 @@ def update_portfolio_event(event_id: int, payload: PortfolioEventUpdate, backgro
     db.commit()
     from backend.query import reset_engine
     reset_engine()
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return out
 
 
-@app.delete("/portfolio-events/{event_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/portfolio-events/{event_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Delete a buy/sell/dividend/deposit event (and its linked cash leg); non-deposit deletes recompute the holding."""
-    ev = db.get(PortfolioEvent, event_id)
-    if ev is None:
-        raise HTTPException(status_code=404, detail=f"Portfolio event {event_id} not found")
+    ev = scope.require_portfolio_event(db, event_id)
     before = _portfolio_event_snapshot(ev)
     try:
         deleted_tx_id = apply_delete_portfolio_event(db, event_id, before)
@@ -667,11 +849,11 @@ def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Sessi
     db.commit()
     from backend.query import reset_engine
     reset_engine()
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"status": "deleted", "id": event_id, "deleted_transaction_id": deleted_tx_id}
 
 
-@app.post("/portfolio-events/funded-buy", status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/portfolio-events/funded-buy", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Direct (non-agent) funded 'buy' — cash leg + portfolio event (CHAT-09/XFER-03).
 
@@ -704,11 +886,11 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
     db.refresh(result["portfolio_event"])
     from backend.query import reset_engine
     reset_engine()
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"transaction_id": result["transaction"].id, "portfolio_event_id": result["portfolio_event"].id}
 
 
-@app.post("/portfolio-events/funded-sell", status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/portfolio-events/funded-sell", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Direct (non-agent) funded 'sell' — cash leg + portfolio event (CHAT-09/XFER-03)."""
     # LOAD-BEARING: float, not Decimal — see create_funded_buy's comment above.
@@ -731,7 +913,7 @@ def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, d
         db.refresh(result["portfolio_event"])
     from backend.query import reset_engine
     reset_engine()
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {
         "transaction_id": result["transaction"].id,
         "portfolio_event_id": None if closed is not None else result["portfolio_event"].id,
@@ -739,7 +921,7 @@ def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, d
     }
 
 
-@app.get("/closed-positions", response_model=list[ClosedPositionOut], dependencies=[Depends(require_api_key)])
+@app.get("/closed-positions", response_model=list[ClosedPositionOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_closed_positions(db: Session = Depends(get_session)):
     """Realized P&L records of positions sold to zero, newest close first (quick 261107-nq6).
 
@@ -749,6 +931,7 @@ def list_closed_positions(db: Session = Depends(get_session)):
     rows = (
         db.query(ClosedPosition, Platform.name)
         .outerjoin(Platform, Platform.id == ClosedPosition.platform_id)
+        .filter(ClosedPosition.owner_user_id == scope.current_user_id())
         .order_by(desc(ClosedPosition.close_date), desc(ClosedPosition.id))
         .all()
     )
@@ -770,12 +953,10 @@ def _closed_out(db: Session, rec: ClosedPosition) -> ClosedPositionOut:
     )
 
 
-@app.put("/closed-positions/{closed_id}", response_model=ClosedPositionOut, dependencies=[Depends(require_api_key)])
+@app.put("/closed-positions/{closed_id}", response_model=ClosedPositionOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_closed_position(closed_id: int, payload: ClosedPositionUpdate, db: Session = Depends(get_session)):
     """Correct a closed record's realized P&L or close date. Audited."""
-    rec = db.get(ClosedPosition, closed_id)
-    if rec is None:
-        raise HTTPException(status_code=404, detail=f"Closed position {closed_id} not found")
+    rec = scope.require_closed_position(db, closed_id)
     before = _closed_snapshot(rec)
     try:
         apply_edit_closed_position(db, closed_id, payload.model_dump(mode="json", exclude_none=True), before)
@@ -787,12 +968,10 @@ def update_closed_position(closed_id: int, payload: ClosedPositionUpdate, db: Se
     return out
 
 
-@app.delete("/closed-positions/{closed_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/closed-positions/{closed_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_closed_position(closed_id: int, db: Session = Depends(get_session)):
     """Delete a closed record; its realized P&L leaves the total. No cash transaction is touched. Audited."""
-    rec = db.get(ClosedPosition, closed_id)
-    if rec is None:
-        raise HTTPException(status_code=404, detail=f"Closed position {closed_id} not found")
+    rec = scope.require_closed_position(db, closed_id)
     try:
         apply_delete_closed_position(db, closed_id, _closed_snapshot(rec))
     except ValueError as e:
@@ -802,7 +981,7 @@ def delete_closed_position(closed_id: int, db: Session = Depends(get_session)):
     return {"status": "deleted", "id": closed_id}
 
 
-@app.post("/holdings", response_model=HoldingOut, status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/holdings", response_model=HoldingOut, status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_holding(payload: HoldingCreate, db: Session = Depends(get_session)):
     """Direct holding override — seed a position without an event history (D-03).
 
@@ -814,12 +993,13 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_session)):
         holding = apply_add_holding(db, payload.model_dump(mode="json"))
         db.commit()
     except ValueError as e:
+        db.rollback()  # the holding row was already flushed
         raise HTTPException(status_code=422, detail=str(e))
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=422,
-            detail=f"'{payload.ticker}' already exists on that platform.",
+            detail=f"'{payload.ticker}' already exists on that platform",
         )
     db.refresh(holding)
     from backend.query import reset_engine
@@ -827,12 +1007,10 @@ def create_holding(payload: HoldingCreate, db: Session = Depends(get_session)):
     return holding
 
 
-@app.put("/holdings/{holding_id}", response_model=HoldingOut, dependencies=[Depends(require_api_key)])
+@app.put("/holdings/{holding_id}", response_model=HoldingOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_holding(holding_id: int, payload: HoldingUpdate, db: Session = Depends(get_session)):
     """Direct holding override — partial-update a holding (D-03). Audited."""
-    holding = db.get(Holding, holding_id)
-    if holding is None:
-        raise HTTPException(status_code=404, detail=f"Holding {holding_id} not found")
+    holding = scope.require_holding(db, holding_id)
     before = {
         "id": holding.id, "ticker": holding.ticker,
         "quantity": str(holding.quantity), "avg_cost": str(holding.avg_cost),
@@ -855,7 +1033,7 @@ def update_holding(holding_id: int, payload: HoldingUpdate, db: Session = Depend
         db.rollback()
         raise HTTPException(
             status_code=422,
-            detail=f"'{payload.ticker or holding.ticker}' already exists on that platform.",
+            detail=f"'{payload.ticker or holding.ticker}' already exists on that platform",
         )
     db.refresh(holding)
     from backend.query import reset_engine
@@ -863,12 +1041,10 @@ def update_holding(holding_id: int, payload: HoldingUpdate, db: Session = Depend
     return holding
 
 
-@app.delete("/holdings/{holding_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/holdings/{holding_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_holding(holding_id: int, db: Session = Depends(get_session)):
     """Direct holding override — delete a holding (D-03). Audited."""
-    holding = db.get(Holding, holding_id)
-    if holding is None:
-        raise HTTPException(status_code=404, detail=f"Holding {holding_id} not found")
+    holding = scope.require_holding(db, holding_id)
     before = {
         "id": holding.id, "ticker": holding.ticker,
         "quantity": str(holding.quantity), "avg_cost": str(holding.avg_cost),
@@ -884,7 +1060,7 @@ def delete_holding(holding_id: int, db: Session = Depends(get_session)):
     return {"status": "deleted"}
 
 
-@app.get("/investments/summary", response_model=PortfolioSummary, dependencies=[Depends(require_api_key)])
+@app.get("/investments/summary", response_model=PortfolioSummary, dependencies=[Depends(require_api_key), Depends(current_user)])
 def investments_summary(db: Session = Depends(get_session)):
     """Composed portfolio payload (D-05, INV-06) — keyed read.
 
@@ -892,18 +1068,19 @@ def investments_summary(db: Session = Depends(get_session)):
     hands them to portfolio.py's pure calculators: platform-grouped holdings
     with per-holding unrealized/realized P&L, totals, and an 'as of' timestamp.
     A ticker with no price_cache row → null current price + null unrealized for
-    that holding. Lazy refresh (D-09): stale tickers are refreshed server-side on
-    load (force=False), so the summary reflects reasonably fresh prices without a
+    that holding. Lazy refresh (D-09): the caller's stale tickers are refreshed
+    server-side on load (force=False, waiting at most PRICE_PAGE_BUDGET), so the summary reflects reasonably fresh prices without a
     manual button click. Per-ticker failures are swallowed inside refresh_all_prices.
     """
     from backend.prices import refresh_all_prices
 
-    refresh_all_prices(db, force=False)  # only stale tickers (D-09)
+    # only stale tickers (D-09)
+    refresh_all_prices(db, force=False, platform_ids=scope.owned_platform_ids(), budget=PRICE_PAGE_BUDGET)
     db.commit()
     return compose_portfolio_summary(db, usd_view=True)
 
 
-@app.get("/investments/history", response_model=ValueHistoryResponse, dependencies=[Depends(require_api_key)])
+@app.get("/investments/history", response_model=ValueHistoryResponse, dependencies=[Depends(require_api_key), Depends(current_user)])
 def investments_history(range: str = "All", db: Session = Depends(get_session)):
     """Daily portfolio value + P&L series (VZ-02, INVX-01) — keyed read.
 
@@ -919,24 +1096,24 @@ def investments_history(range: str = "All", db: Session = Depends(get_session)):
     return {"points": points}
 
 
-@app.post("/prices/refresh", dependencies=[Depends(require_api_key)])
+@app.post("/prices/refresh", dependencies=[Depends(require_api_key), Depends(current_user)])
 def refresh_prices(db: Session = Depends(get_session)):
-    """Force-fetch every ticker's live price (INV-02/03, D-09).
+    """Force-fetch the caller's tickers' live prices (INV-02/03, D-09).
 
-    Calls refresh_all_prices(force=True); per-ticker failures are swallowed
+    Calls refresh_all_prices(force=True), waiting at most PRICE_BUTTON_BUDGET; per-ticker failures are swallowed
     inside (adapters return None, never raise — Pitfall 2) so one failing/slow
     source never 500s the endpoint. Returns {refreshed, skipped, failed} counts.
     """
     from backend.prices import refresh_all_prices
     from backend.query import reset_engine
 
-    counts = refresh_all_prices(db, force=True)
+    counts = refresh_all_prices(db, force=True, platform_ids=scope.owned_platform_ids(), budget=PRICE_BUTTON_BUDGET)
     db.commit()
     reset_engine()
     return counts
 
 
-@app.post("/prices/override", dependencies=[Depends(require_api_key)])
+@app.post("/prices/override", dependencies=[Depends(require_api_key), Depends(current_user)])
 def override_price(payload: PriceOverrideRequest, db: Session = Depends(get_session)):
     """Manually set a ticker's price (INV-04, D-11). Positive-price validated at
     the schema boundary (422); writes price_cache source='manual', audited."""
@@ -959,9 +1136,10 @@ def override_price(payload: PriceOverrideRequest, db: Session = Depends(get_sess
 # row, keep it out of both expense/income buckets until it's better understood"
 # (17-UI-SPEC Component 2 locked semantics + RESEARCH Pitfall 5).
 _NON_PAIR_TRANSFER_CATEGORIES = ("Adjustment", "Investment")
+_TRADE_KINDS = {"buy": "buy", "sell": "sell", "dividend": "coupon"}
 
 
-@app.get("/transactions", response_model=list[TransactionOut], dependencies=[Depends(require_api_key)])
+@app.get("/transactions", response_model=list[TransactionOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_transactions(
     q: str | None = None,
     account_id: int | None = None,
@@ -1000,11 +1178,13 @@ def list_transactions(
     Each row also carries `amount_idr`, `fx_rate` and `fx_rate_date` from the
     transactions_idr view (null when no rate within 7 days; D-16).
     """
-    query = db.query(Transaction)
+    query = db.query(Transaction).filter(Transaction.account_id.in_(scope.visible_account_ids()))
     if q:
-        query = query.filter(
-            or_(Transaction.merchant.ilike(f"%{q}%"), Transaction.notes.ilike(f"%{q}%"))
-        )
+        # The masked label, so a ticker can't be probed; notes of another owner's coupon leg stay out (D-24).
+        query = query.filter(text(
+            "(" + merchant_mask("transactions") + " ILIKE :q OR (NOT " + coupon_of_other("transactions")
+            + " AND transactions.notes ILIKE :q))"
+        ).bindparams(**scope.uid_params({"q": f"%{q}%"})))
     if account_id is not None:
         query = query.filter(Transaction.account_id == account_id)
     if category is not None:
@@ -1074,12 +1254,61 @@ def list_transactions(
             {"ids": [r.id for r in rows]},
         ).mappings()
     } if rows else {}
-    return [
-        TransactionOut.model_validate(r).model_copy(update={
-            k: idr[r.id][k] if r.id in idr else None for k in ("amount_idr", "fx_rate", "fx_rate_date")
-        })
-        for r in rows
-    ]
+    authors = {
+        u["id"]: u["username"]
+        for u in db.execute(
+            text("SELECT id, username FROM users WHERE id = ANY(:ids)"),
+            {"ids": list({r.created_by_user_id for r in rows if r.created_by_user_id is not None})},
+        ).mappings()
+    }
+    # D-11: the proposer, one join per page; a missing proposal row leaves the record unattributed.
+    proposers = {
+        p["id"]: p["username"]
+        for p in db.execute(
+            text("SELECT t.id, u.username FROM transactions t "
+                 "JOIN proposals pr ON pr.id = t.proposal_id "
+                 "JOIN users u ON u.id = pr.created_by_user_id WHERE t.id = ANY(:ids)"),
+            {"ids": [r.id for r in rows]},
+        ).mappings()
+    }
+    # D-21/D-22: a trade's cash leg is labelled for everyone and locked for a viewer who doesn't
+    # own the platform; only the event type and the platform's owner are read, never the ticker.
+    me = scope.current_user_id()
+    trades = {
+        t["transaction_id"]: (_TRADE_KINDS[t["event_type"]], t["owner_user_id"] != me)
+        for t in db.execute(
+            text("SELECT pe.transaction_id, pe.event_type, p.owner_user_id FROM portfolio_events pe "
+                 "JOIN platforms p ON p.id = pe.platform_id "
+                 "WHERE pe.transaction_id = ANY(:ids) AND pe.event_type IN ('buy', 'sell', 'dividend')"),
+            {"ids": [r.id for r in rows]},
+        ).mappings()
+    }
+    # D-19: a boolean only, never the sibling leg's account.
+    pair_ids = {r.transfer_pair_id for r in rows if r.transfer_pair_id is not None}
+    visible = set(db.execute(scope.visible_account_ids()).scalars()) if pair_ids else set()
+    hidden_pairs = {
+        leg["transfer_pair_id"]
+        for leg in db.execute(
+            text("SELECT transfer_pair_id, account_id FROM transactions WHERE transfer_pair_id = ANY(:pids)"),
+            {"pids": list(pair_ids)},
+        ).mappings()
+        if leg["account_id"] not in visible
+    } if pair_ids else set()
+    out = []
+    for r in rows:
+        kind, locked = trades.get(r.id, (None, False))
+        extra = {
+            **{k: idr[r.id][k] if r.id in idr else None for k in ("amount_idr", "fx_rate", "fx_rate_date")},
+            "created_by": authors.get(r.created_by_user_id),
+            "proposed_by": proposers.get(r.id),
+            "trade_kind": kind,
+            "trade_locked": locked,
+            "counter_leg_hidden": r.transfer_pair_id in hidden_pairs,
+        }
+        if kind == "coupon" and locked:
+            extra["merchant"] = COUPON_CATEGORY  # a legacy "Coupon <ticker>" merchant names the ticker
+        out.append(TransactionOut.model_validate(r).model_copy(update=extra))
+    return out
 
 
 def _category_rollup(db: Session, rows: list, children: dict) -> list[dict]:
@@ -1131,7 +1360,7 @@ def _category_rollup(db: Session, rows: list, children: dict) -> list[dict]:
     return result
 
 
-@app.get("/cashflow/summary", response_model=CashflowSummary, dependencies=[Depends(require_api_key)])
+@app.get("/cashflow/summary", response_model=CashflowSummary, dependencies=[Depends(require_api_key), Depends(current_user)])
 def cashflow_summary(
     period: str = "this_month",
     start_date: str | None = None,
@@ -1165,7 +1394,7 @@ def cashflow_summary(
         currency="IDR")
 
 
-@app.get("/fx/rate", dependencies=[Depends(require_api_key)])
+@app.get("/fx/rate", dependencies=[Depends(require_api_key), Depends(current_user)])
 def fx_rate(currency: str = "USD", on: str | None = None, db: Session = Depends(get_session)):
     """Cached ECB rate for `currency`->IDR on a date (MOVE-04, D-09).
 
@@ -1187,7 +1416,7 @@ def fx_rate(currency: str = "USD", on: str | None = None, db: Session = Depends(
     }
 
 
-@app.get("/net-worth", response_model=NetWorth, dependencies=[Depends(require_api_key)])
+@app.get("/net-worth", response_model=NetWorth, dependencies=[Depends(require_api_key), Depends(current_user)])
 def net_worth_endpoint(db: Session = Depends(get_session)):
     """Composed net-worth payload (D-01/D-02/D-05, NW-01/NW-02) — keyed read.
 
@@ -1203,7 +1432,29 @@ def net_worth_endpoint(db: Session = Depends(get_session)):
     return NetWorth(**result)
 
 
-@app.get("/cashflow/networth-history", response_model=NetWorthHistoryResponse, dependencies=[Depends(require_api_key)])
+def _membership_notes(db: Session) -> list[str]:
+    """One sentence per account the viewer lost access to (D-18), newest ending first.
+
+    Built from the account_member delete audit rows naming the viewer, with the account name as
+    it was then; an account shared with the viewer again drops out.
+    """
+    ended = db.execute(
+        text("SELECT DISTINCT ON (after->>'account_id') (after->>'account_id')::int AS account_id, "
+             "after->>'account_name' AS name, created_at FROM audit_log "
+             "WHERE entity = 'account_member' AND operation = 'delete' AND after->>'user_id' = CAST(:uid AS text) "
+             "ORDER BY after->>'account_id', created_at DESC, id DESC"),
+        scope.uid_params(),
+    ).mappings().all()
+    visible = set(db.execute(scope.visible_account_ids()).scalars())
+    return [
+        f"{e['name']} is no longer shared with you (since {e['created_at'].day} {e['created_at']:%b %Y}), "
+        "so it's left out of every month."
+        for e in sorted((e for e in ended if e["account_id"] not in visible),
+                        key=lambda e: e["created_at"], reverse=True)
+    ]
+
+
+@app.get("/cashflow/networth-history", response_model=NetWorthHistoryResponse, dependencies=[Depends(require_api_key), Depends(current_user)])
 def networth_history_endpoint(months: int = 72, db: Session = Depends(get_session)):
     """Composed monthly net-worth series (NWH-02) — keyed read, computes on read.
 
@@ -1221,10 +1472,11 @@ def networth_history_endpoint(months: int = 72, db: Session = Depends(get_sessio
         result = monthly_net_worth_series(months=months, db=db)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    result["notes"] = _membership_notes(db)
     return result
 
 
-@app.post("/transactions", response_model=TransactionOut, status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/transactions", response_model=TransactionOut, status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_transaction(payload: TransactionCreate, db: Session = Depends(get_session)):
     after = payload.model_dump(mode="json")
     after["amount"] = str(payload.amount)  # keep the exact Decimal (json mode gives a float)
@@ -1241,12 +1493,10 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_ses
     return tx
 
 
-@app.put("/transactions/{tx_id}", response_model=TransactionOut, dependencies=[Depends(require_api_key)])
+@app.put("/transactions/{tx_id}", response_model=TransactionOut, dependencies=[Depends(require_api_key), Depends(current_user)])
 def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Depends(get_session)):
     """Partial-update a transaction (CASH-04). Only supplied fields change."""
-    tx = db.get(Transaction, tx_id)
-    if tx is None:
-        raise HTTPException(status_code=404, detail=f"Transaction {tx_id} not found")
+    tx = scope.require_transaction(db, tx_id)
     before = {
         "id": tx.id,
         "date": tx.date.isoformat() if tx.date else None,
@@ -1270,12 +1520,10 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
     return tx
 
 
-@app.delete("/transactions/{tx_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/transactions/{tx_id}", dependencies=[Depends(require_api_key), Depends(current_user)])
 def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
     """Delete a transaction (CASH-04)."""
-    tx = db.get(Transaction, tx_id)
-    if tx is None:
-        raise HTTPException(status_code=404, detail=f"Transaction {tx_id} not found")
+    tx = scope.require_transaction(db, tx_id)
     before = {
         "id": tx.id,
         "date": tx.date.isoformat() if tx.date else None,
@@ -1287,7 +1535,10 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
         "account_id": tx.account_id,
         "is_transfer": tx.is_transfer,
     }
-    deleted_ids = apply_delete_transaction_or_pair(db, tx_id, before)
+    try:
+        deleted_ids = apply_delete_transaction_or_pair(db, tx_id, before)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     db.commit()
     from backend.query import reset_engine
     reset_engine()
@@ -1316,7 +1567,7 @@ def _tx_before_dict(tx: Transaction) -> dict:
 @app.post(
     "/transactions/bulk-delete",
     response_model=BulkActionResponse,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(get_session)):
     """Atomically delete every listed transaction id (D-03/REC-03).
@@ -1340,11 +1591,16 @@ def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(g
     for tx_id in payload.ids:
         if tx_id in deleted:
             continue  # already removed as the sibling leg of an earlier id in this batch
-        tx = db.get(Transaction, tx_id)
-        if tx is None:
+        try:
+            tx = scope.require_transaction(db, tx_id)
+        except scope.NotFound:
             skipped.append({"id": tx_id, "reason": "not found"})
             continue
-        deleted.extend(apply_delete_transaction_or_pair(db, tx_id, _tx_before_dict(tx)))
+        try:
+            with db.begin_nested():  # a refusal part-way (an oversell guard) undoes that id's changes
+                deleted.extend(apply_delete_transaction_or_pair(db, tx_id, _tx_before_dict(tx)))
+        except ValueError as e:
+            skipped.append({"id": tx_id, "reason": str(e)})
     db.commit()
     from backend.query import reset_engine
     reset_engine()
@@ -1354,7 +1610,7 @@ def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(g
 @app.post(
     "/transactions/bulk-recategorize",
     response_model=BulkActionResponse,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session = Depends(get_session)):
     """Atomically recategorize every listed non-transfer transaction id (D-03/REC-03).
@@ -1374,14 +1630,20 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
     recategorized: list[int] = []
     skipped: list[dict] = []
     for tx_id in payload.ids:
-        tx = db.get(Transaction, tx_id)
-        if tx is None:
+        try:
+            tx = scope.require_transaction(db, tx_id)
+        except scope.NotFound:
             skipped.append({"id": tx_id, "reason": "not found"})
             continue
-        if tx.is_transfer:
-            skipped.append({"id": tx_id, "reason": "transfer leg — system-categorized"})
+        try:
+            _refuse_locked_leg(db, tx)  # first, so a trade's cash leg names the lock, not "transfer leg"
+            if tx.is_transfer:
+                skipped.append({"id": tx_id, "reason": "transfer leg — system-categorized"})
+                continue
+            apply_edit_transaction(db, tx_id, {"category": payload.category}, _tx_before_dict(tx), allow_paired=False)
+        except ValueError as e:
+            skipped.append({"id": tx_id, "reason": str(e)})
             continue
-        apply_edit_transaction(db, tx_id, {"category": payload.category}, _tx_before_dict(tx), allow_paired=False)
         recategorized.append(tx_id)
     db.commit()
     from backend.query import reset_engine
@@ -1389,7 +1651,7 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
     return BulkActionResponse(recategorized=recategorized, skipped=skipped)
 
 
-@app.post("/transactions/transfer", status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/transactions/transfer", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_transfer(payload: TransferCreate, db: Session = Depends(get_session)):
     """Direct (non-agent) liquid<->liquid transfer (CHAT-09/XFER-01).
 
@@ -1421,7 +1683,7 @@ def create_transfer(payload: TransferCreate, db: Session = Depends(get_session))
     return {"leg_a_id": leg_a.id, "leg_b_id": leg_b.id, "transfer_pair_id": leg_a.transfer_pair_id}
 
 
-@app.get("/categories", response_model=list[CategoryNode], dependencies=[Depends(require_api_key)])
+@app.get("/categories", response_model=list[CategoryNode], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_categories(kind: str | None = None, db: Session = Depends(get_session)):
     """Category tree (keyed read, CAT-01): per-node tx_count is the node's
     OWN direct transaction count only (NOT summed into ancestors — that
@@ -1436,8 +1698,10 @@ def list_categories(kind: str | None = None, db: Session = Depends(get_session))
         db.execute(
             text(
                 "SELECT category_id, COUNT(*) FROM transactions "
-                "WHERE category_id IS NOT NULL GROUP BY category_id"
-            )
+                "WHERE category_id IS NOT NULL AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
+                + " GROUP BY category_id"
+            ),
+            scope.uid_params(),
         ).fetchall()
     )
     nodes = {
@@ -1466,7 +1730,7 @@ def list_categories(kind: str | None = None, db: Session = Depends(get_session))
     return roots
 
 
-@app.post("/categories", status_code=201, dependencies=[Depends(require_api_key)])
+@app.post("/categories", status_code=201, dependencies=[Depends(require_api_key), Depends(current_user)])
 def create_category(payload: CategoryCreate, db: Session = Depends(get_session)):
     """Create a category (CAT-01). Depth cap + kind/color inheritance
     enforced in apply_add_category; violations surface as 422."""
@@ -1484,7 +1748,7 @@ def create_category(payload: CategoryCreate, db: Session = Depends(get_session))
     }
 
 
-@app.put("/categories/{category_id}", dependencies=[Depends(require_api_key)])
+@app.put("/categories/{category_id}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def update_category(category_id: int, payload: CategoryUpdate, db: Session = Depends(get_session)):
     """Partial-update a category (CAT-01). System rows only allow color/icon
     changes; re-parenting re-checks the depth cap for the node's subtree
@@ -1511,7 +1775,7 @@ def update_category(category_id: int, payload: CategoryUpdate, db: Session = Dep
     }
 
 
-@app.delete("/categories/{category_id}", dependencies=[Depends(require_api_key)])
+@app.delete("/categories/{category_id}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def delete_category(category_id: int, reassign_to: int | None = None, db: Session = Depends(get_session)):
     """Delete a category with reassign-then-delete (CAT-02, Pitfall 3).
 
@@ -1580,7 +1844,7 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
     return {"status": "deleted", "reassigned": reassigned}
 
 
-@app.get("/categories/{name}/affected-count", response_model=AffectedCountResponse, dependencies=[Depends(require_api_key)])
+@app.get("/categories/{name}/affected-count", response_model=AffectedCountResponse, dependencies=[Depends(require_api_key), Depends(require_admin)])
 def category_affected_count(name: str, db: Session = Depends(get_session)):
     """Count of transactions in a category AND its descendants (keyed read,
     D-09). Unknown name -> 0 (matches the pre-hierarchy endpoint's behavior
@@ -1604,7 +1868,7 @@ def category_affected_count(name: str, db: Session = Depends(get_session)):
     return AffectedCountResponse(category=name, affected_count=count)
 
 
-@app.post("/categories/rename", dependencies=[Depends(require_api_key)])
+@app.post("/categories/rename", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def rename_category(req: CategoryRenameRequest, db: Session = Depends(get_session)):
     """Rename a category (single-row UPDATE, D-11); ValueError (ambiguous
     name, missing name, system row, or name collision) -> 422."""
@@ -1618,7 +1882,7 @@ def rename_category(req: CategoryRenameRequest, db: Session = Depends(get_sessio
     return {"old_name": req.old_name, "new_name": req.new_name, "affected_count": count}
 
 
-@app.post("/categories/merge", dependencies=[Depends(require_api_key)])
+@app.post("/categories/merge", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)):
     """Merge one category into another (D-11); ValueError (ambiguous/missing
     name, system row, or source has children) -> 422."""
@@ -1632,13 +1896,20 @@ def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)
     return {"from_name": req.from_name, "into_name": req.into_name, "affected_count": count}
 
 
-@app.get("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key)])
-def read_settings(db: Session = Depends(get_session)):
-    """Effective settings (DB overrides env defaults). Public — keys masked (UI-03)."""
-    return get_effective_settings(db)
+@app.get("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key), Depends(current_user)])
+def read_settings(db: Session = Depends(get_session), p: users.Principal = Depends(current_user)):
+    """Effective settings (DB overrides env defaults). Public — keys masked (UI-03).
+
+    llm_model and price_data_source are null for non-admins (D-18): they are
+    server-wide choices only the admin may see or change; base_currency stays
+    a string for everyone."""
+    eff = get_effective_settings(db)
+    if not p.is_admin:
+        eff = {**eff, "llm_model": None, "price_data_source": None}
+    return eff
 
 
-@app.get("/settings/ollama-models", dependencies=[Depends(require_api_key)])
+@app.get("/settings/ollama-models", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def ollama_models():
     """Models installed in Ollama at OLLAMA_BASE_URL, for the Settings picker (261122-omp).
 
@@ -1667,7 +1938,7 @@ def ollama_models():
     )
 
 
-@app.put("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key)])
+@app.put("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key), Depends(require_admin)])
 def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     """Partial-update settings (auth-protected). Blank/absent key fields keep the
     existing stored value (UI-03, UI-04). Re-runs configure_llm() + reset_engine()
@@ -1691,7 +1962,7 @@ def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     return get_effective_settings(db)
 
 
-@app.post("/import", response_model=ImportResponse, dependencies=[Depends(require_api_key)])
+@app.post("/import", response_model=ImportResponse, dependencies=[Depends(require_api_key), Depends(current_user)])
 async def import_csv(file: UploadFile = File(...), db: Session = Depends(get_session)):
     raw = await file.read()
     try:
@@ -1707,7 +1978,7 @@ async def import_csv(file: UploadFile = File(...), db: Session = Depends(get_ses
     return ImportResponse(parsed=parsed, inserted=inserted, skipped=skipped, currency=currency)
 
 
-@app.post("/query-stream", dependencies=[Depends(require_api_key)])
+@app.post("/query-stream", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def query_stream(req: QueryRequest):
     """Stream agent reasoning as SSE events (CHAT-01, D-08).
 
@@ -1740,6 +2011,10 @@ async def query_stream(req: QueryRequest):
         raise HTTPException(404, "Thread not found")
     except chat_service.ReplaceConflict:
         raise HTTPException(409, "This answer's changes were already applied")
+    except query.RunCapReached:
+        raise HTTPException(
+            503, "monai is busy with other chats - try again in a minute", headers={"Retry-After": "60"}
+        )
     except ValueError as e:
         raise HTTPException(422, str(e))
     if run is None:
@@ -1753,7 +2028,7 @@ async def query_stream(req: QueryRequest):
     )
 
 
-@app.post("/query-stream/{run_id}/cancel", dependencies=[Depends(require_api_key)])
+@app.post("/query-stream/{run_id}/cancel", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def cancel_query_stream(run_id: uuid.UUID):
     """Stop a run and reject its still-pending chat proposals (D-08, D-09, D-11).
 
@@ -1790,7 +2065,7 @@ def _delete_thread_sync(thread_id: uuid.UUID) -> bool:
         return chat_service.delete_thread(db, thread_id)
 
 
-@app.get("/threads", response_model=list[ThreadOut], dependencies=[Depends(require_api_key)])
+@app.get("/threads", response_model=list[ThreadOut], dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_threads(db: Session = Depends(get_session)):
     """Threads newest first, capped at 200 (D-18). Key required even for GET."""
     from backend import chat_service
@@ -1800,14 +2075,17 @@ def list_threads(db: Session = Depends(get_session)):
 @app.get(
     "/threads/{thread_id}",
     response_model=ThreadDetailOut,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 async def get_thread(thread_id: uuid.UUID):
     """Messages in seq order with live proposal status and the active run, if any.
 
     The response model has no token or code field (T-02-07, D-16).
     """
-    from backend import query
+    from backend import chat_service, query
+    # D-17a: ownership before the registry, so a foreign id reads like a missing one.
+    if not await asyncio.to_thread(chat_service.visible_thread, thread_id):
+        raise HTTPException(404, "Thread not found")
     # WR-08: registry first. A run that finished before this read has already
     # persisted (persist precedes release), so the detail read below includes it.
     run = query._ACTIVE.get(str(thread_id))
@@ -1821,7 +2099,7 @@ async def get_thread(thread_id: uuid.UUID):
 @app.patch(
     "/threads/{thread_id}",
     response_model=ThreadOut,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 def rename_thread(
     thread_id: uuid.UUID, body: ThreadTitleUpdate, db: Session = Depends(get_session)
@@ -1836,10 +2114,12 @@ def rename_thread(
     return out
 
 
-@app.delete("/threads/{thread_id}", status_code=204, dependencies=[Depends(require_api_key)])
+@app.delete("/threads/{thread_id}", status_code=204, dependencies=[Depends(require_api_key), Depends(current_user)])
 async def delete_thread(thread_id: uuid.UUID):
     """Delete a thread; messages cascade, proposals keep their rows (D-18)."""
-    from backend import query
+    from backend import chat_service, query
+    if not await asyncio.to_thread(chat_service.visible_thread, thread_id):
+        raise HTTPException(404, "Thread not found")  # before the 409, so a foreign id leaks nothing (D-17a)
     if str(thread_id) in query._ACTIVE:
         raise HTTPException(409, "A run is in progress for this thread; stop it first")
     if not await asyncio.to_thread(_delete_thread_sync, thread_id):
@@ -1853,10 +2133,12 @@ COMPACT_TIMEOUT_SECONDS = 120  # bounds the whole multi-chunk /compact; each chu
 _THREAD_BUSY = "A run or compaction is in progress for this thread"
 
 
-@app.post("/threads/{thread_id}/compact", dependencies=[Depends(require_api_key)])
+@app.post("/threads/{thread_id}/compact", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def compact_thread_route(thread_id: uuid.UUID):
     """Summarise every complete pair after the boundary now (D-23). Returns flags only."""
     from backend import chat_service
+    if not await asyncio.to_thread(chat_service.visible_thread, thread_id):
+        raise HTTPException(404, "Thread not found")
     if chat_service.thread_busy(str(thread_id)):
         raise HTTPException(409, _THREAD_BUSY)
     try:
@@ -1872,10 +2154,12 @@ async def compact_thread_route(thread_id: uuid.UUID):
     return res
 
 
-@app.post("/threads/{thread_id}/clear", dependencies=[Depends(require_api_key)])
+@app.post("/threads/{thread_id}/clear", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def clear_thread_route(thread_id: uuid.UUID):
     """Start fresh without deleting: every message stays, none is replayed (D-24)."""
     from backend import chat_service
+    if not await asyncio.to_thread(chat_service.visible_thread, thread_id):
+        raise HTTPException(404, "Thread not found")
     if chat_service.thread_busy(str(thread_id)):
         raise HTTPException(409, _THREAD_BUSY)
     res = await asyncio.to_thread(chat_service.clear_thread, thread_id)
@@ -1884,7 +2168,7 @@ async def clear_thread_route(thread_id: uuid.UUID):
     return res
 
 
-@app.get("/threads/{thread_id}/stream", dependencies=[Depends(require_api_key)])
+@app.get("/threads/{thread_id}/stream", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def thread_stream(thread_id: uuid.UUID):
     """Re-attach to the thread's active or last-finished run (D-07).
 
@@ -1892,7 +2176,9 @@ async def thread_stream(thread_id: uuid.UUID):
     every proposal token (D-08). A finished run is replayed from _LAST until the
     thread's next run. 204 when there is none.
     """
-    from backend import query
+    from backend import chat_service, query
+    if not await asyncio.to_thread(chat_service.visible_thread, thread_id):
+        return Response(status_code=204)  # a foreign id reads like a missing one (D-17a)
     key = str(thread_id)
     run = query._ACTIVE.get(key) or query._LAST.get(key)
     if run is None:
@@ -1995,7 +2281,7 @@ def _execute_proposal_payload(db: Session, proposal: Proposal) -> None:
 # Proposal endpoints
 # ---------------------------------------------------------------------------
 
-@app.get("/proposals", dependencies=[Depends(require_api_key)])
+@app.get("/proposals", dependencies=[Depends(require_api_key), Depends(current_user)])
 def list_proposals(
     status: str = "pending",
     is_approver: bool = Depends(optional_approver),
@@ -2014,15 +2300,26 @@ def list_proposals(
     it lives on a deep copy and is never written to the stored payload.
     """
     expire_stale(db)
-    rows = db.query(Proposal).filter(Proposal.status == status).order_by(
-        desc(Proposal.created_at)
-    ).all()
+    rows = db.query(Proposal).filter(
+        Proposal.status == status, scope.proposal_audience()
+    ).order_by(desc(Proposal.created_at)).all()
+    me = scope.current_user_id()
     items = [
         ProposalApproverOut.model_validate(p)
-        if is_approver and p.channel == "mcp"
+        if is_approver and p.channel == "mcp" and p.created_by_user_id == me  # the code stays with its creator (D-20)
         else ProposalOut.model_validate(p)
         for p in rows
     ]
+    names = {
+        u["id"]: u["username"]
+        for u in db.execute(
+            text("SELECT id, username FROM users WHERE id = ANY(:ids)"),
+            {"ids": list({i for p in rows for i in (p.created_by_user_id, p.decided_by_user_id) if i is not None})},
+        ).mappings()
+    }
+    for p, item in zip(rows, items):
+        item.created_by, item.decided_by = names.get(p.created_by_user_id), names.get(p.decided_by_user_id)
+        item.shared = bool(p.scope_account_ids)
     _attach_chat_provenance(db, rows, items)
     if status == "pending":
         flags = duplicate_flags(db, rows)
@@ -2039,7 +2336,7 @@ def _attach_chat_provenance(db: Session, rows: list, items: list) -> None:
 
     request is the closest user message before the proposal's assistant message
     in the same thread, cut to 200 characters. One query per linked proposal;
-    the Inbox holds a handful.
+    the Inbox holds a handful. Only the thread's owner gets either field.
     """
     from backend.models import Message
 
@@ -2048,6 +2345,10 @@ def _attach_chat_provenance(db: Session, rows: list, items: list) -> None:
             continue
         msg = db.get(Message, proposal.message_id)
         if msg is None:
+            continue
+        try:
+            scope.require_thread(db, msg.thread_id)  # the chat text stays with the thread's owner (D-12)
+        except scope.NotFound:
             continue
         ask = (
             db.query(Message.content)
@@ -2062,18 +2363,20 @@ def _attach_chat_provenance(db: Session, rows: list, items: list) -> None:
 
 # Must stay above any GET route with a path parameter under /proposals so the
 # literal path wins (D-21).
-@app.get("/proposals/counts", dependencies=[Depends(require_api_key)])
+@app.get("/proposals/counts", dependencies=[Depends(require_api_key), Depends(current_user)])
 def proposal_counts(db: Session = Depends(get_session)) -> dict[str, int]:
     """Pending proposal count for the sidebar badge, after lazy expiry. Public."""
     expire_stale(db)
-    n = db.query(func.count(Proposal.id)).filter(Proposal.status == "pending").scalar()
+    n = db.query(func.count(Proposal.id)).filter(
+        Proposal.status == "pending", scope.proposal_audience()
+    ).scalar()
     return {"pending": n}
 
 
 @app.patch(
     "/proposals/{proposal_id}/rows/{index}",
     response_model=ProposalOut,
-    dependencies=[Depends(require_approver_key)],
+    dependencies=[Depends(require_approver_key), Depends(require_session)],
 )
 def skip_proposal_row(
     proposal_id: uuid.UUID,
@@ -2088,9 +2391,12 @@ def skip_proposal_row(
     across a replace (D-16). A category must be an existing one (any case, stored
     canonical); null or blank clears it. Editing drops the row's category_suggested.
     """
-    proposal = db.get(Proposal, proposal_id, with_for_update=True)
-    if proposal is None:
+    try:
+        proposal = scope.require_proposal(db, proposal_id, lock=True)  # audience checked after the row lock (D-06)
+    except scope.NotFound:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    if (decided := _decided_conflict(db, proposal)) is not None:
+        raise decided
     _require_pending(proposal)
     rows = proposal.payload.get("rows", [])
     if proposal.payload.get("operation") == "add_coupon":  # 261117-rw1: Edit amount, nothing else
@@ -2129,6 +2435,24 @@ def skip_proposal_row(
     return proposal
 
 
+LOST_ACCESS = "You no longer have access to an account this change touches. Nothing was changed."
+
+
+def _decided_conflict(db: Session, proposal: Proposal) -> DecidedConflict | None:
+    """The 409 for a proposal a person already confirmed or rejected, naming them (D-08); else None.
+
+    A system move (superseded, expired) or a decision with no recorded decider returns None,
+    so the callers' old status text applies. The MCP path keeps _require_pending unchanged.
+    """
+    if proposal.status not in ("confirmed", "rejected") or proposal.decided_by_user_id is None:
+        return None
+    name = db.execute(text("SELECT username FROM users WHERE id = :d"), {"d": proposal.decided_by_user_id}).scalar()
+    if name is None:
+        return None
+    verb = "approved" if proposal.status == "confirmed" else "rejected"
+    return DecidedConflict({"detail": f"Already {verb} by {name}", "status": proposal.status, "decided_by": name})
+
+
 def _require_pending(proposal: Proposal) -> None:
     """Status/expiry checks shared by /confirm, /approve, the skip route and the MCP code path.
 
@@ -2149,7 +2473,14 @@ def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
     Execute payload + audit_log rows + transition to confirmed in one commit,
     then reset the query engine. Raises HTTPException 422/500 after rollback.
     """
+    # Records the apply creates take this proposal as their proposal_id (migration 028).
+    token = scope.CURRENT_PROPOSAL_ID.set(proposal.id)
     try:
+        # Re-resolve the touched accounts as the approver; apply_add_transaction would otherwise create a missing one.
+        if proposal.scope_account_ids and sorted(
+            scope.proposal_scope_ids(db, proposal.operation, proposal.payload)
+        ) != sorted(proposal.scope_account_ids):
+            raise ValueError(LOST_ACCESS)
         _execute_proposal_payload(db, proposal)
         transition(proposal, "confirmed")
         db.commit()
@@ -2159,12 +2490,18 @@ def _execute_and_commit(db: Session, proposal: Proposal) -> Proposal:
         # every direct REST write endpoint, not a generic 500.
         db.rollback()
         raise HTTPException(status_code=422, detail=str(e))
+    except scope.NotFound as e:
+        # A row that is gone or no longer visible at confirm time is the caller's refusal, not a crash.
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(e))
     except IntegrityError as e:
         db.rollback()
         raise HTTPException(status_code=422, detail=f"Conflicts with an existing record: {e.orig}")
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Write failed: {e}")
+    finally:
+        scope.CURRENT_PROPOSAL_ID.reset(token)
 
     from backend.query import reset_engine
     reset_engine()
@@ -2186,13 +2523,16 @@ def _apply_proposal(db: Session, proposal_id: uuid.UUID, token: str | None) -> P
 
     `token is None` is the approver path: it skips the channel and token checks.
     """
-    proposal = db.get(Proposal, proposal_id, with_for_update=True)
-    if proposal is None:
+    try:
+        proposal = scope.require_proposal(db, proposal_id, lock=True)  # audience checked after the row lock (D-06)
+    except scope.NotFound:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if token is not None and proposal.channel != "chat":
         raise HTTPException(
             status_code=403, detail="Token confirm is chat-only; approve this proposal in monai"
         )
+    if (decided := _decided_conflict(db, proposal)) is not None:
+        raise decided
     _require_pending(proposal)
     if token is not None and not hmac.compare_digest(token.encode(), proposal.token.encode()):
         raise HTTPException(status_code=401, detail="Invalid confirmation token")
@@ -2202,7 +2542,7 @@ def _apply_proposal(db: Session, proposal_id: uuid.UUID, token: str | None) -> P
 @app.post(
     "/proposals/{proposal_id}/confirm",
     response_model=ProposalOut,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 def confirm_proposal(
     proposal_id: uuid.UUID,
@@ -2217,27 +2557,27 @@ def confirm_proposal(
     proposal is never token-confirmable; use /approve with the approver key.
     """
     out = _apply_proposal(db, proposal_id, req.token)
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return out
 
 
 @app.post(
     "/proposals/{proposal_id}/approve",
     response_model=ProposalOut,
-    dependencies=[Depends(require_approver_key)],
+    dependencies=[Depends(require_approver_key), Depends(require_session)],
 )
 def approve_proposal(proposal_id: uuid.UUID, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Apply a pending proposal of any channel. Approver key only, no token
     (APPR-01, D-16); same lock/check/execute core as /confirm."""
     out = _apply_proposal(db, proposal_id, None)
-    background.add_task(refresh_today_snapshot_job)
+    background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return out
 
 
-@app.post("/proposals/{proposal_id}/reject", response_model=ProposalOut)
+@app.post("/proposals/{proposal_id}/reject", response_model=ProposalOut, dependencies=[Depends(require_session)])
 def reject_proposal(
     proposal_id: uuid.UUID,
-    scope: str = Depends(require_reject_scope),
+    key_scope: str = Depends(require_reject_scope),
     db: Session = Depends(get_session),
 ):
     """Reject a pending proposal. No target mutation; no audit row.
@@ -2249,13 +2589,16 @@ def reject_proposal(
     here, then sees the committed status. An expired status is 409
     "Proposal already expired"; a pending row past expires_at still rejects (D-24).
     """
-    proposal = db.get(Proposal, proposal_id, with_for_update=True)
-    if proposal is None:
+    try:
+        proposal = scope.require_proposal(db, proposal_id, lock=True)  # audience checked after the row lock (D-06)
+    except scope.NotFound:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    if scope == "chat" and proposal.channel != "chat":
+    if key_scope == "chat" and proposal.channel != "chat":
         raise HTTPException(
             status_code=403, detail="Rejecting a non-chat proposal requires the approver key"
         )
+    if (decided := _decided_conflict(db, proposal)) is not None:
+        raise decided
     if proposal.status != "pending":
         raise HTTPException(status_code=409, detail=f"Proposal already {proposal.status}")
     transition(proposal, "rejected")

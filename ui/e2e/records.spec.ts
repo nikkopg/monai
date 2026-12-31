@@ -24,6 +24,11 @@ type FixtureTx = {
   amount_idr?: number | null;
   fx_rate?: number | null;
   fx_rate_date?: string | null;
+  created_by?: string | null;
+  proposed_by?: string | null;
+  trade_kind?: "buy" | "sell" | "coupon" | null;
+  trade_locked?: boolean;
+  counter_leg_hidden?: boolean;
 };
 
 const money = (n: number) => new Intl.NumberFormat("en-US").format(Math.round(n));
@@ -271,6 +276,68 @@ test.describe("Multi-select + bulk actions (REC-03)", () => {
     await page.locator("button").filter({ hasText: "Delete" }).last().click();
 
     await expect.poll(() => bulkDeleteBody?.ids).toEqual([301]);
+  });
+
+  // Select the three plain rows (301, 304, 306), answer bulk-delete with the given split, confirm.
+  async function bulkDeleteWith(page: import("@playwright/test").Page, deleted: number[], skipped: number[]) {
+    await mockRecords(page);
+    await page.route("**/api/transactions/bulk-delete", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          deleted,
+          skipped: skipped.map((id) => ({ id, reason: "This transfer touches an account you can't change" })),
+        }),
+      })
+    );
+    await page.goto("/records");
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    for (const name of ["Warung Sate", "Employer", "Grab"]) {
+      await page.locator("div", { hasText: name }).last().locator('input[type="checkbox"]').check();
+    }
+    await page.locator("button").filter({ hasText: "Delete" }).first().click();
+    await page.locator("button").filter({ hasText: "Delete" }).last().click();
+  }
+  const checked = (page: import("@playwright/test").Page, name: string) =>
+    page.locator("div", { hasText: name }).last().locator('input[type="checkbox"]');
+
+  test("a partial bulk delete keeps select mode, leaves the refused rows selected and says why (WR-07)", async ({ page }) => {
+    await bulkDeleteWith(page, [301], [304, 306]);
+    await expect(
+      page.getByText(
+        "Deleted 1 of 3 records. 2 couldn't be deleted: This transfer touches an account you can't change. They are still selected."
+      )
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
+    await expect(checked(page, "Employer")).toBeChecked();
+    await expect(checked(page, "Grab")).toBeChecked();
+    await expect(checked(page, "Warung Sate")).not.toBeChecked();
+  });
+
+  test("one refused row reads in the singular", async ({ page }) => {
+    await bulkDeleteWith(page, [301, 304], [306]);
+    await expect(
+      page.getByText(
+        "Deleted 2 of 3 records. 1 couldn't be deleted: This transfer touches an account you can't change. It is still selected."
+      )
+    ).toBeVisible();
+    await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
+  });
+
+  test("every row refused keeps the red line; none refused ends select mode", async ({ page }) => {
+    await bulkDeleteWith(page, [], [301, 304, 306]);
+    await expect(
+      page.getByText("Couldn't delete these records: This transfer touches an account you can't change. Nothing was changed.")
+    ).toBeVisible();
+    await expect(page.getByText("3 selected", { exact: true })).toBeVisible();
+  });
+
+  test("no row refused ends select mode with no note", async ({ page }) => {
+    await bulkDeleteWith(page, [301, 304, 306], []);
+    await expect(page.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+    await expect(page.getByText(/still selected/)).toHaveCount(0);
   });
 
   test("Recategorize POSTs bulk-recategorize with the selected ids and chosen category", async ({
@@ -802,5 +869,214 @@ test.describe("Records cross-currency pair (Phase 45 D-09)", () => {
         exact: true,
       })
     ).toHaveCount(1);
+  });
+});
+
+// Phase 49 plan 09: sharing on the ledger. Synthetic users and accounts, 1995 dates.
+test.describe("Records sharing (Phase 49)", () => {
+  const accts = [
+    { id: 1, name: "Household Bills", is_owner: false, member_usernames: [] },
+    { id: 2, name: "Joint Savings", is_owner: true, member_usernames: ["sam"] },
+    { id: 3, name: "Pocket", is_owner: true, member_usernames: [] },
+  ];
+  const base = { currency: "IDR", notes: null, is_transfer: false, transfer_pair_id: null };
+  const row = (o: Partial<FixtureTx>): FixtureTx => ({
+    id: 1, date: "1995-03-03T10:00:00Z", amount: -10000, category: "Food & Drinks",
+    merchant: "Market", account_id: 3, ...base, ...o,
+  });
+  const when = fmtRowDate("1995-03-03T10:00:00Z");
+
+  test("a shared account's rows say who added them, a private one's do not", async ({ page }) => {
+    await mockRecords(
+      page,
+      [
+        row({ id: 11, merchant: "Rent share", account_id: 1, created_by: "sam" }),
+        row({ id: 12, merchant: "Own on shared", account_id: 2, created_by: "alex" }),
+        row({ id: 13, merchant: "Adjusted", account_id: 2, category: "Adjustment", is_transfer: true, created_by: "alex" }),
+        row({ id: 14, merchant: "Private lunch", account_id: 3, created_by: "alex" }),
+      ],
+      accts
+    );
+    await page.goto("/records");
+    await expect(page.getByText(`Food & Drinks · ${when} · Added by sam`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Food & Drinks · ${when} · Added by alex`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Adjustment · transfer · ${when} · Added by alex`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Food & Drinks · ${when}`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText("Added by", { exact: false })).toHaveCount(3);
+  });
+
+  test("a row from someone else's proposal names the proposer and the approver (D-11)", async ({ page }) => {
+    await mockRecords(
+      page,
+      [
+        row({ id: 51, account_id: 2, created_by: "riley", proposed_by: "sam" }),
+        row({ id: 52, category: "Transport", account_id: 2, created_by: "riley", proposed_by: "riley" }),
+        row({ id: 53, category: "Health", account_id: 2, created_by: "riley", proposed_by: null }),
+        row({ id: 54, category: "Fun", account_id: 3, created_by: "riley", proposed_by: "sam" }),
+      ],
+      accts
+    );
+    await page.goto("/records");
+    await expect(
+      page.getByText(`Food & Drinks · ${when} · Proposed by sam · approved by riley`, { exact: true })
+    ).toHaveCount(1);
+    await expect(page.getByText(`Transport · ${when} · Added by riley`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Health · ${when} · Added by riley`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Fun · ${when}`, { exact: true })).toHaveCount(1); // private account
+  });
+
+  const menu = async (page: Page, name: string) => {
+    await page.getByRole("button", { name: `Record options: ${name} on ${when}`, exact: true }).click();
+  };
+
+  test("a transfer whose other leg is hidden reads plainly and is locked", async ({ page }) => {
+    await mockRecords(
+      page,
+      [
+        row({ id: 21, amount: -50000, category: "Transfer", merchant: null, account_id: 2, is_transfer: true, transfer_pair_id: 7, counter_leg_hidden: true, created_by: "alex" }),
+        row({ id: 22, amount: 25000, category: "Transfer", merchant: null, account_id: 3, is_transfer: true, transfer_pair_id: 8, counter_leg_hidden: true }),
+      ],
+      accts
+    );
+    await page.goto("/records");
+    await expect(page.getByText("Transfer to another account", { exact: true })).toBeVisible();
+    await expect(page.getByText("Transfer from another account", { exact: true })).toBeVisible();
+    await expect(page.getByText(`Transfer · ${when} · Added by alex`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(`Transfer · ${when}`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText("(transfer)")).toHaveCount(0);
+
+    await menu(page, "Transfer to another account");
+    for (const item of ["Edit", "Delete"]) {
+      const it = page.getByRole("menuitem", { name: item, exact: true });
+      await expect(it).toHaveAttribute("aria-disabled", "true");
+      await expect(it).toHaveAttribute("title", "This transfer touches an account you can't change");
+    }
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click({ force: true });
+    await expect(page.getByText("Delete this transfer?", { exact: false })).toHaveCount(0);
+  });
+
+  test("a transfer leg whose sibling is only filtered out keeps its tag and menu", async ({ page }) => {
+    await mockRecords(
+      page,
+      [row({ id: 31, amount: -50000, category: "Transfer", merchant: "Move", account_id: 3, is_transfer: true, transfer_pair_id: 9 })],
+      accts
+    );
+    await page.goto("/records");
+    await expect(page.getByText("(transfer)")).toHaveCount(1);
+    await menu(page, "Move (transfer)");
+    await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("someone else's trade leg is labelled and locked, the owner's is untouched", async ({ page }) => {
+    await mockRecords(
+      page,
+      [
+        row({ id: 41, merchant: "Buy ZZTK", category: "Investment", account_id: 2, trade_kind: "buy", trade_locked: true, created_by: "alex" }),
+        row({ id: 42, merchant: "Sell ZZTK", category: "Investment", account_id: 2, amount: 9000, trade_kind: "sell", trade_locked: true }),
+        row({ id: 43, merchant: "Coupon ZZTK", category: "Investment", account_id: 2, amount: 800, trade_kind: "coupon", trade_locked: true }),
+        row({ id: 44, merchant: "Buy MINE", category: "Investment", account_id: 3, trade_kind: "buy", trade_locked: false }),
+        row({ id: 45, merchant: null, category: "Investment", account_id: 3, trade_kind: null, trade_locked: false }),
+      ],
+      accts
+    );
+    await page.goto("/records");
+    for (const t of ["Investment purchase", "Investment sale", "Investment income"]) {
+      await expect(page.getByText(t, { exact: true })).toHaveCount(1);
+    }
+    await expect(page.getByText(`Investment · ${when} · Added by alex`, { exact: true })).toHaveCount(1);
+    await expect(page.getByText("ZZTK")).toHaveCount(0);
+    await expect(page.getByText("Buy MINE", { exact: true })).toBeVisible();
+
+    await menu(page, "Investment purchase");
+    for (const item of ["Edit", "Delete"]) {
+      const it = page.getByRole("menuitem", { name: item, exact: true });
+      await expect(it).toHaveAttribute("aria-disabled", "true");
+      await expect(it).toHaveAttribute("title", "This is part of an investment trade; change it from the investment");
+    }
+    await page.keyboard.press("Escape");
+    await menu(page, "Buy MINE");
+    await expect(page.getByRole("menuitem", { name: "Edit", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Escape");
+    // The leg whose trade is gone (closing sell) is unlocked and shows its category only.
+    await menu(page, "Investment");
+    await expect(page.getByRole("menuitem", { name: "Delete", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  test("a locked row can't be selected and Select all skips it", async ({ page }) => {
+    await mockRecords(
+      page,
+      [
+        row({ id: 51, merchant: "Buy ZZTK", account_id: 2, trade_kind: "buy", trade_locked: true }),
+        row({ id: 52, merchant: "Snack", account_id: 3 }),
+      ],
+      accts
+    );
+    await page.goto("/records");
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    const box = page.getByRole("checkbox", { name: `Select Investment purchase on ${when}` });
+    await expect(box).toBeDisabled();
+    await expect(box).toHaveAttribute("title", "This is part of an investment trade; change it from the investment");
+    await page.getByRole("button", { name: "Select all", exact: true }).click();
+    await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Unselect all", exact: true })).toBeVisible();
+  });
+
+  test("deleting a record that is gone says so and refreshes the list", async ({ page }) => {
+    let fetches = 0;
+    await mockSupportRoutes(page, accts);
+    await page.route("**/api/transactions/61", (route) =>
+      route.fulfill({ status: 404, json: { detail: "Transaction not found" } })
+    );
+    await page.route("**/api/transactions*", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      fetches += 1;
+      await route.fulfill({ json: [row({ id: 61, merchant: "Snack" })] });
+    });
+    await page.goto("/records");
+    await expect(page.getByText("Snack", { exact: true })).toBeVisible();
+    const before = fetches;
+    await menu(page, "Snack");
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "That record isn't there any more. It may have been deleted. The list has been refreshed." })
+    ).toBeVisible();
+    await expect.poll(() => fetches).toBeGreaterThan(before);
+  });
+
+  test("editing a record that is gone says so and refreshes the list", async ({ page }) => {
+    let fetches = 0;
+    await mockSupportRoutes(page, accts);
+    await page.route("**/api/transactions/62", (route) =>
+      route.fulfill({ status: 404, json: { detail: "Transaction not found" } })
+    );
+    await page.route("**/api/transactions*", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      fetches += 1;
+      await route.fulfill({ json: [row({ id: 62, merchant: "Snack" })] });
+    });
+    await page.goto("/records");
+    await expect(page.getByText("Snack", { exact: true })).toBeVisible();
+    const before = fetches;
+    await menu(page, "Snack");
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+    await page.getByRole("button", { name: /^Save/ }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "isn't there any more" })).toBeVisible();
+    await expect.poll(() => fetches).toBeGreaterThan(before);
+  });
+
+  test("a bulk delete that skips every row shows the server's reason", async ({ page }) => {
+    await mockRecords(page, [row({ id: 71, merchant: "Snack" })], accts);
+    await page.route("**/api/transactions/bulk-delete", async (route) => {
+      await route.fulfill({ json: { deleted: [], skipped: [{ id: 71, reason: "This transfer touches an account you can't change" }] } });
+    });
+    await page.goto("/records");
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("checkbox", { name: `Select Snack on ${when}` }).check();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(
+      page.getByText("Couldn't delete these records: This transfer touches an account you can't change. Nothing was changed.")
+    ).toBeVisible();
   });
 });

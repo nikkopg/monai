@@ -102,6 +102,18 @@ body {
 .dock-menu-item:hover {
   background: #f7f5f1;
 }
+/* The dock's Sign out row is a form button styled like the Settings link. */
+button.dock-menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.nav-signout:hover,
+.nav-signout:focus {
+  text-decoration: underline;
+}
 
 /* Below 561px (phones) the 44px page gutters leave cards too narrow for an
    amount (37 IN-03, 261115-msv). Covers every .tab-in page; Chat's own 16px
@@ -854,4 +866,15 @@ article[id^="proposal-"]:target {
 @media (prefers-reduced-motion: reduce) {
   .stage-ch, .stage-bar i, .stage-dots i, [data-testid="answer"][aria-busy="true"] > :last-child > :last-child::after { animation: none; }
   .stage-bar i { left: 30%; }
+}
+
+/* Sign-in and reset pages (46): top-aligned card; 44px fields with 16px text so iOS never zooms. */
+.auth-page { min-height: 100vh; display: flex; justify-content: center; align-items: flex-start; padding: 24px; box-sizing: border-box; }
+.auth-card { width: 480px; max-width: 100%; padding: 32px; box-sizing: border-box; }
+.auth-inner { padding: 24px; }
+.auth-input { min-height: 44px; font-size: 16px; line-height: 1.25; box-sizing: border-box; width: 100%; }
+@media (max-width: 560px) {
+  .auth-page { padding: 8px; }
+  .auth-card { padding: 24px 16px; }
+  .auth-inner { padding: 16px; }
 }

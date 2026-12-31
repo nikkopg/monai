@@ -30,6 +30,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, inspect, select
 
+from backend import scope, users
 from backend.db import SessionLocal, engine
 from backend.models import AuditLog, ClosedPosition, Holding, Platform, PortfolioEvent, PortfolioValueHistory, Transaction
 from backend.portfolio import _realized_for_position, recompute_holding_from_events
@@ -238,25 +239,27 @@ def main(argv=None) -> int:
     if not any(c["name"] == "fee" for c in inspect(engine).get_columns("portfolio_events")):
         print("portfolio_events has no fee column: run `alembic upgrade head` first.")
         return 1
-    db = SessionLocal()
-    try:
-        plat = db.get(Platform, args.platform_id)
-        if plat is None:
-            print(f"No platform with id {args.platform_id}.")
+    # Entry points with no request act as the admin until Phase 50 (D-11); the schema checks above read no owned row.
+    with scope.as_user(users.admin_user_id()):
+        db = SessionLocal()
+        try:
+            plat = db.get(Platform, args.platform_id)
+            if plat is None:
+                print(f"No platform with id {args.platform_id}.")
+                return 1
+            print(f"platform: id={plat.id} name={plat.name} currency={plat.currency}")
+            print(f"position: ticker={args.ticker}")
+            rep = run(db, args.platform_id, args.ticker, args.rate, args.rounding, args.expect_quantity, apply=args.apply)
+        except Exception as exc:
+            db.rollback()
+            print(f"Failed: {exc}")
+            if "nothing was changed" not in str(exc):
+                print("Nothing was changed.")
             return 1
-        print(f"platform: id={plat.id} name={plat.name} currency={plat.currency}")
-        print(f"position: ticker={args.ticker}")
-        rep = run(db, args.platform_id, args.ticker, args.rate, args.rounding, args.expect_quantity, apply=args.apply)
-    except Exception as exc:
-        db.rollback()
-        print(f"Failed: {exc}")
-        if "nothing was changed" not in str(exc):
-            print("Nothing was changed.")
-        return 1
-    finally:
-        db.close()
-    _print(rep)
-    return 0
+        finally:
+            db.close()
+        _print(rep)
+        return 0
 
 
 if __name__ == "__main__":

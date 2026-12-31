@@ -19,6 +19,14 @@ from backend.main import app
 # DB + auth fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _signed_in(client, user_session):
+    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
+    client.headers.update(user_session)
+    yield
+    client.headers.pop("X-Monai-Session", None)
+
+
 @pytest.fixture(scope="module")
 def db_available():
     from backend.db import engine
@@ -60,6 +68,26 @@ def api_key(monkeypatch: pytest.MonkeyPatch) -> str:
 # Seed helpers
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(scope="module", autouse=True)
+def _holder_account(db_available):
+    """An account the admin owns, for the records these tests seed: a record belongs to a visible
+    account (49-03), so one with no account answers 404. Removed with its records after the module."""
+    from backend.db import engine
+
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES "
+            "('zz49 holder', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
+    yield
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM transactions WHERE account_id IN (SELECT id FROM accounts WHERE name = 'zz49 holder')"))
+        c.execute(text("DELETE FROM accounts WHERE name = 'zz49 holder'"))
+
+
+def _holder_id(db) -> int:
+    return db.execute(text("SELECT id FROM accounts WHERE name = 'zz49 holder'")).scalar_one()
+
+
 def _make_transaction(db) -> int:
     from backend.models import Transaction
     tx = Transaction(
@@ -69,6 +97,7 @@ def _make_transaction(db) -> int:
         category="TestCat",
         merchant="TestMerchant",
         is_transfer=False,
+        account_id=_holder_id(db),
     )
     db.add(tx)
     db.commit()
@@ -579,7 +608,7 @@ def test_confirm_delete_holding_via_delegation(client, api_key, db_session):
 
 
 @pytest.mark.parametrize("action", ["confirm", "reject"])
-def test_concurrent_second_caller_gets_409(client, api_key, db_session, action):
+def test_concurrent_second_caller_gets_409(client, api_key, db_session, action, user_session):
     """WRITE-02: confirm and reject both load the proposal with a blocking
     SELECT ... FOR UPDATE (D-13), so a racing second caller waits on the row
     lock and then gets the existing 409, with exactly one set of writes and
@@ -595,7 +624,7 @@ def test_concurrent_second_caller_gets_409(client, api_key, db_session, action):
 
     # Warm up B's client BEFORE any lock exists, so startup lag can't later
     # pass for "blocked" (D-15).
-    b_client = TestClient(app, headers={"MONAI_API_KEY": api_key})
+    b_client = TestClient(app, headers={"MONAI_API_KEY": api_key, **user_session})
     warm = b_client.get("/proposals")
     assert warm.status_code == 200, warm.text
 
@@ -1113,7 +1142,7 @@ def _usd_account_cleanup(db, name: str, proposal_id: str) -> None:
 
 
 def _seed_usd_account(db, name: str) -> int:
-    acc_id = db.execute(text("INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', 'USD') RETURNING id"),
+    acc_id = db.execute(text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', 'USD', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                         {"n": name}).scalar()
     db.commit()
     return acc_id

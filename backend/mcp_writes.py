@@ -23,10 +23,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
+from backend import scope
 from backend.db import get_session_sync
 from backend.models import AuditLog, Proposal
 from backend.proposals import ALL_SKIPPED_MSG, transition
-from backend.tools import _make_proposal
+from backend.tools import _make_proposal, merchant_mask
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,9 @@ def _history_categories(db: Session, currency: str) -> dict[str, str]:
         "SELECT t.merchant, c.name, COUNT(*), MAX(t.date), MAX(t.id) FROM transactions t "
         "JOIN categories c ON c.id = t.category_id "
         "WHERE NOT t.is_transfer AND t.merchant IS NOT NULL AND COALESCE(t.category, '') <> 'Adjustment' "
-        "AND NOT c.is_system AND t.currency = :currency GROUP BY t.merchant, c.name"), {"currency": currency})
+        "AND NOT c.is_system AND t.currency = :currency "
+        f"AND t.account_id IN {scope.VISIBLE_ACCOUNT_IDS} GROUP BY t.merchant, c.name"),
+        scope.uid_params({"currency": currency}))
     best: dict[tuple[str, str], tuple] = {}
     for merchant, name, n, last, last_id in rows:
         key = (_merchant_key(merchant), name)
@@ -135,11 +138,17 @@ def duplicate_flags(db: Session, proposals: list[Proposal]) -> dict[uuid.UUID, l
     batch. Skipped rows are not match targets but keep their own flags. Flags
     never block. Three queries total; both sides are Jakarta wall-clock days.
     """
-    ids = {name: i for name, i in db.execute(text("SELECT name, id FROM accounts"))}
+    # A name held by two visible accounts maps to nothing: no flag beats a flag on the wrong account.
+    names: dict[str, list[int]] = {}
+    for name, i in db.execute(
+        text(f"SELECT a.name, a.id FROM accounts a WHERE a.id IN {scope.VISIBLE_ACCOUNT_IDS}"), scope.uid_params()
+    ):
+        names.setdefault(name, []).append(i)
+    ids = {name: hits[0] for name, hits in names.items() if len(hits) == 1}
     targets = (
         db.query(Proposal)
         .filter(Proposal.status == "pending", Proposal.expires_at > func.now(),
-                Proposal.operation.in_(CAPTURE_OPS))
+                Proposal.operation.in_(CAPTURE_OPS), Proposal.created_by_user_id == scope.current_user_id())
         .order_by(Proposal.created_at, Proposal.id)
         .all()
     )
@@ -160,11 +169,12 @@ def duplicate_flags(db: Session, proposals: list[Proposal]) -> dict[uuid.UUID, l
         hi = datetime.combine(max(days) + timedelta(days=_FLAG_WINDOW_DAYS + 1), datetime.min.time())
         rows = db.execute(
             text(
-                "SELECT id, date, amount, merchant, account_id FROM transactions "
+                "SELECT id, date, amount, " + merchant_mask("transactions") + " AS merchant, account_id FROM transactions "
                 "WHERE account_id = ANY(:ids) AND amount = ANY(:amts) "
                 "AND date >= :lo AND date < :hi ORDER BY date, id"
             ),
-            {"ids": list({e[1] for e in flat}), "amts": list({e[2] for e in flat}), "lo": lo, "hi": hi},
+            {"ids": list({e[1] for e in flat}), "amts": list({e[2] for e in flat}), "lo": lo, "hi": hi,
+             **scope.uid_params()},
         ).all()
         for r in rows:
             ledger.setdefault((r.account_id, r.amount), []).append(r)
@@ -280,7 +290,10 @@ def _parse_amount(value) -> Decimal | None:
 def _load_refs(db: Session):
     """(liquid accounts by casefolded name, casefolded -> canonical category)."""
     accounts: dict[str, list] = {}
-    for id_, name, currency in db.execute(text("SELECT id, name, currency FROM accounts WHERE type = 'liquid'")):
+    for id_, name, currency in db.execute(
+        text(f"SELECT id, name, currency FROM accounts WHERE type = 'liquid' AND id IN {scope.VISIBLE_ACCOUNT_IDS}"),
+        scope.uid_params(),
+    ):
         accounts.setdefault(name.strip().casefold(), []).append((id_, name, currency))
     cats: dict[str, str] = {}
     for (name,) in db.execute(text("SELECT name FROM categories ORDER BY id")):
@@ -334,8 +347,9 @@ def _supersede(db: Session, replaces: str) -> uuid.UUID:
         pid = uuid.UUID(str(replaces))
     except ValueError:
         _refuse("No proposal with that id.")
-    old = db.get(Proposal, pid, with_for_update=True)
-    if old is None:
+    try:
+        old = scope.require_proposal(db, pid, lock=True)
+    except scope.NotFound:  # outside the audience reads like a random uuid
         _refuse("No proposal with that id.")
     if old.channel != "mcp":
         _refuse("Only proposals created over MCP can be replaced; change this one in monai.")
@@ -362,8 +376,9 @@ def _supersede_upload(db: Session, attachment_id: str) -> uuid.UUID | None:
     """
     rows = db.execute(text(
         "SELECT id FROM proposals WHERE channel = 'upload' AND status = 'pending' "
-        "AND payload->'attachment'->>'id' = :aid ORDER BY created_at DESC FOR UPDATE"),
-        {"aid": attachment_id}).scalars().all()
+        "AND created_by_user_id = :uid AND payload->'attachment'->>'id' = :aid "
+        "ORDER BY created_at DESC FOR UPDATE"),
+        scope.uid_params({"aid": attachment_id})).scalars().all()
     for pid in rows:
         transition(db.get(Proposal, pid), "superseded")
     db.flush()
@@ -380,7 +395,7 @@ def _create(db: Session, operation: str, payload: dict, replaces: str | None, su
     upload = channel == "upload"
     old_id = _supersede_upload(db, payload["attachment"]["id"]) if upload else _supersede(db, replaces) if replaces else None
     pid, _ = _make_proposal(operation, payload, channel, db=db, supersedes_id=old_id)
-    p = db.get(Proposal, uuid.UUID(pid))
+    p = scope.require_proposal(db, uuid.UUID(pid))
     flags = duplicate_flags(db, [p])[p.id]
     dups = [{"row": i, "matches": f} for i, f in enumerate(flags) if f]
     if dups:
@@ -435,8 +450,10 @@ def propose_batch(
         if account is None or attachment is None:
             raise ValueError("upload batches need an account and an attachment")
         # Row text never picks the account (D-13): re-check the passed id as liquid now.
-        row = db.execute(text("SELECT id, name, currency FROM accounts WHERE id = :id AND type = 'liquid'"),
-                         {"id": account[0]}).first()
+        row = db.execute(
+            text(f"SELECT id, name, currency FROM accounts WHERE id = :id AND type = 'liquid' "
+                 f"AND id IN {scope.VISIBLE_ACCOUNT_IDS}"),
+            scope.uid_params({"id": account[0]})).first()
         if row is None:
             raise BatchRefused("The account for this file can't take transactions any more. "
                                "Upload it again with another account.")
@@ -560,8 +577,9 @@ def reject_proposal(proposal_id: str) -> dict:
     except ValueError:
         _refuse("No proposal with that id.")
     with get_session_sync() as db:
-        p = db.get(Proposal, pid, with_for_update=True)
-        if p is None:
+        try:
+            p = scope.require_proposal(db, pid, lock=True)
+        except scope.NotFound:
             _refuse("No proposal with that id.")
         if p.channel != "mcp":
             _refuse("This proposal was not created over MCP; reject this in monai.")
@@ -596,8 +614,9 @@ def _confirm_with_code(db: Session, pid: uuid.UUID, code_norm: str) -> dict:
 
     from backend.main import _execute_and_commit, _require_pending
 
-    p = db.get(Proposal, pid, with_for_update=True)
-    if p is None:
+    try:
+        p = scope.require_proposal(db, pid, lock=True)
+    except scope.NotFound:
         _refuse("No proposal with that id.")
     if p.channel != "mcp" or not p.code:
         _refuse(_NOT_MCP)

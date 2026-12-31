@@ -30,7 +30,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend import fx
+from backend import fx, scope
 from backend.db import engine, get_session_sync
 
 # Named periods the router can choose from. Resolved to [start, end) date bounds.
@@ -138,8 +138,9 @@ def _noted(result: dict, n_usd: int, n_unconverted: int = 0) -> dict:
 
 def _usd_rows(conn, start, end_excl, extra_sql: str = "", extra_params: dict | None = None) -> int:
     """COUNT of non-transfer USD rows in range under the caller's own predicate (COUNT, never SUM)."""
-    p = dict(extra_params or {})
+    p = scope.uid_params(dict(extra_params or {}))
     sql = ("SELECT COUNT(*) FROM cashflow_transactions WHERE is_transfer = false AND currency <> 'IDR'"
+           " AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
            + _date_clause(start, end_excl, p) + extra_sql)
     return int(conn.execute(text(sql), p).scalar() or 0)
 
@@ -156,13 +157,13 @@ def _flow_fx(conn, start, end_excl) -> str | None:
 
 
 # One physical line: the static SUM/AVG guard matches on the line.
-_UNCONVERTED_SQL = "SELECT COUNT(*), COALESCE(SUM(amount), 0), MIN(date)::date, MAX(date)::date FROM cashflow_transactions WHERE is_transfer = false AND amount_idr IS NULL"  # noqa: E501
+_UNCONVERTED_SQL = "SELECT COUNT(*), COALESCE(SUM(amount), 0), MIN(date)::date, MAX(date)::date FROM cashflow_transactions WHERE is_transfer = false AND amount_idr IS NULL AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS  # noqa: E501
 
 
 def _unconverted(conn, start, end_excl) -> dict:
     """Rows in range with no IDR value (SUM skips NULLs silently, so count them)."""
     fx_error = _flow_fx(conn, start, end_excl)
-    p: dict = {}
+    p = scope.uid_params()
     n, usd, first, last = conn.execute(
         text(_UNCONVERTED_SQL + _date_clause(start, end_excl, p)), p).one()
     return {"fx_error": fx_error, "unconverted_count": int(n), "unconverted_usd": Decimal(usd),
@@ -183,7 +184,7 @@ _FLOW_TOTALS_SQL = (
     "SELECT ROUND(COALESCE(SUM(amount_idr) FILTER (WHERE amount > 0), 0), 2), "
     "ROUND(COALESCE(SUM(-amount_idr) FILTER (WHERE amount < 0), 0), 2), "
     "ROUND(COALESCE(SUM(amount_idr), 0), 2) "
-    "FROM cashflow_transactions WHERE is_transfer = false"
+    "FROM cashflow_transactions WHERE is_transfer = false AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 
@@ -191,7 +192,7 @@ def _flow_totals(start, end_excl) -> dict:
     """IDR income/expense/net (rounded once per aggregate, D-07) plus the unconverted info."""
     with engine.connect() as c:
         out = _unconverted(c, start, end_excl)
-        p: dict = {}
+        p = scope.uid_params()
         inc, exp, net = c.execute(text(_FLOW_TOTALS_SQL + _date_clause(start, end_excl, p)), p).one()
         usd = {"usd_expense": _usd_rows(c, start, end_excl, " AND amount < 0"),
                "usd_income": _usd_rows(c, start, end_excl, " AND amount > 0"),
@@ -333,14 +334,15 @@ _ROLLUP_FROM = (
     "LEFT JOIN categories p1 ON p1.id = c.parent_id "
     "LEFT JOIN categories p2 ON p2.id = p1.parent_id "
     "WHERE t.amount < 0 AND t.is_transfer = false AND t.amount_idr IS NOT NULL "
-    "AND COALESCE(p2.is_system, p1.is_system, c.is_system) = false"
+    "AND COALESCE(p2.is_system, p1.is_system, c.is_system) = false "
+    "AND t.account_id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 
 def _spending_by_category(start, end_excl, lim) -> dict:
     """IDR category rollup (rounded once per aggregate, D-07) plus the `_unconverted` keys.
     Never refuses: SUM skips NULL, so on a gap this is the IDR part; callers pick the policy."""
-    p: dict = {"lim": lim}
+    p = scope.uid_params({"lim": lim})
     date_pred = _date_clause(start, end_excl, p)  # `date` is unambiguous: only transactions has it
     top = "COALESCE(p2.name, p1.name, c.name)"
     sql = (
@@ -406,11 +408,12 @@ def _spent_in_category(category, period, start_date, end_date) -> tuple[dict, in
         return {"tool": "spending_in_category", "category": category,
                 "error": f"No category matching '{category}' found. "
                          "Use list_categories to see the category tree."}, 0
-    p: dict = {"ids": _descendant_ids(node)}
+    p = scope.uid_params({"ids": _descendant_ids(node)})
     sql = (
         "SELECT ROUND(COALESCE(SUM(-amount_idr), 0), 2) FROM cashflow_transactions "
         "WHERE amount < 0 AND is_transfer = false "
-        "AND category_id = ANY(:ids)" + _date_clause(s, e, p)
+        "AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS +
+        " AND category_id = ANY(:ids)" + _date_clause(s, e, p)
     )
     with engine.connect() as c:
         refusal = _unconverted_error("spending_in_category", _unconverted(c, s, e))
@@ -440,8 +443,9 @@ def spending_before_after_purchase(ticker: str, category: str) -> dict:
     with engine.connect() as c:
         pivot = c.execute(
             text("SELECT MIN(date) FROM portfolio_events "
-                 "WHERE ticker = :ticker AND event_type = 'buy'"),
-            {"ticker": ticker},
+                 "WHERE ticker = :ticker AND event_type = 'buy' "
+                 "AND platform_id IN " + scope.OWNED_PLATFORM_IDS),
+            scope.uid_params({"ticker": ticker}),
         ).scalar()
 
     if pivot is None:
@@ -489,16 +493,36 @@ def transaction_count(period="all_time", start_date=None, end_date=None, kind="a
     Use custom for a specific month, year, or date range.
     """
     s, e = resolve_period(period, start_date, end_date)
-    p: dict = {}
+    p = scope.uid_params()
     sign = {"expense": " AND amount < 0", "income": " AND amount > 0", "all": ""}.get(kind, "")
     sql = (
         "SELECT COUNT(*) FROM cashflow_transactions WHERE is_transfer = false"
+        " AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
         + sign + _date_clause(s, e, p)
     )
     with engine.connect() as c:
         n = int(c.execute(text(sql), p).scalar() or 0)
     return {"tool": "transaction_count", "count": n, "kind": kind,
             "period": _period_label(period, s, e)}
+
+
+# D-21: a coupon leg on another user's platform reads as writes.COUPON_CATEGORY; a legacy
+# "Coupon <ticker>" merchant names the ticker. Over cashflow_transactions; binds :uid.
+def coupon_of_other(alias: str) -> str:
+    """SQL: `alias` is a dividend leg on a platform the caller (:uid) doesn't own."""
+    return (
+        "EXISTS (SELECT 1 FROM portfolio_events pe JOIN platforms pl ON pl.id = pe.platform_id"
+        f" WHERE pe.transaction_id = {alias}.id AND pe.event_type = 'dividend'"
+        " AND pl.owner_user_id <> :uid)"
+    )
+
+
+def merchant_mask(alias: str) -> str:
+    """SQL: the merchant label the caller may see for a row of `alias`."""
+    return f"CASE WHEN {coupon_of_other(alias)} THEN 'Investment income' ELSE {alias}.merchant END"
+
+
+_MERCHANT = merchant_mask("cashflow_transactions")
 
 
 def largest_transactions(period="all_time", start_date=None, end_date=None, limit=5, kind="expense") -> dict:
@@ -509,13 +533,14 @@ def largest_transactions(period="all_time", start_date=None, end_date=None, limi
     If the result has fx_note, repeat it in your answer.
     """
     s, e = resolve_period(period, start_date, end_date)
-    p: dict = {"lim": max(1, min(int(limit), 50))}
+    p = scope.uid_params({"lim": max(1, min(int(limit), 50))})
     sign = "amount < 0" if kind == "expense" else "amount > 0"
     order = "amount_idr ASC" if kind == "expense" else "amount_idr DESC"
     sql = (
-        "SELECT date, ROUND(ABS(amount_idr), 2), category, merchant, currency, ABS(amount), "
+        "SELECT date, ROUND(ABS(amount_idr), 2), category, " + _MERCHANT + ", currency, ABS(amount), "
         "fx_rate, fx_rate_date FROM cashflow_transactions "
-        f"WHERE {sign} AND is_transfer = false" + _date_clause(s, e, p) +
+        f"WHERE {sign} AND is_transfer = false AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
+        + _date_clause(s, e, p) +
         f" ORDER BY {order} LIMIT :lim"
     )
     with engine.connect() as c:
@@ -554,7 +579,8 @@ def average_daily_spending(period="this_month", start_date=None, end_date=None) 
         # Date span, not a total — leave on the base table so the
         # denominator (days on record) isn't shrunk by the exclusion view.
         with engine.connect() as c:
-            row = c.execute(text("SELECT MIN(date), MAX(date) FROM transactions")).fetchone()
+            row = c.execute(text("SELECT MIN(date), MAX(date) FROM transactions WHERE account_id IN "
+                                 + scope.VISIBLE_ACCOUNT_IDS), scope.uid_params()).fetchone()
         days = ((row[1].date() - row[0].date()).days + 1) if row and row[0] else 1
     days = max(days, 1)
     return _noted({"tool": "average_daily_spending", "average": total / days, "days": days,
@@ -569,7 +595,7 @@ def _monthly_trend(months: int) -> dict:
     today = datetime.date.today()
     y, m = divmod(today.year * 12 + today.month - 1 - months, 12)
     start = datetime.date(y, m + 1, 1)
-    p: dict = {}
+    p = scope.uid_params()
     sql = (
         "SELECT date_trunc('month', date) AS month, "
         "ROUND(COALESCE(SUM(amount_idr) FILTER (WHERE amount > 0), 0), 2) AS income, "
@@ -577,7 +603,8 @@ def _monthly_trend(months: int) -> dict:
         "ROUND(COALESCE(SUM(amount_idr), 0), 2) AS net, "
         "COUNT(*) FILTER (WHERE amount_idr IS NULL) AS unconverted "
         "FROM cashflow_transactions "
-        "WHERE is_transfer = false" + _date_clause(start, None, p) +
+        "WHERE is_transfer = false AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
+        + _date_clause(start, None, p) +
         " GROUP BY 1 ORDER BY 1"
     )
     with engine.connect() as c:
@@ -659,11 +686,12 @@ def account_balances(period_start=None, period_end=None) -> dict:
         f"COUNT(*) FILTER (WHERE t.amount_idr IS NULL AND t.is_transfer = false{period_predicate}) AS period_unconverted "
         "FROM accounts a "
         "LEFT JOIN transactions_idr t ON t.account_id = a.id "
+        f"WHERE a.id IN {scope.VISIBLE_ACCOUNT_IDS} "
         "GROUP BY a.id, a.name, a.type, a.currency ORDER BY a.name"
     )
     with engine.connect() as c:
         _flow_fx(c, period_start, period_end)  # fill missing dated rates; period_unconverted carries the truth
-        raw = c.execute(text(sql), p).fetchall()
+        raw = c.execute(text(sql), scope.uid_params(p)).fetchall()
         rate = None
         # ponytail: one USD spot because the DB CHECK allows only IDR/USD; a
         # third currency (CUR-F1) needs one spot_stale_ok call per currency.
@@ -821,10 +849,10 @@ def find_transactions(
     If the result has fx_note, repeat it in your answer.
     """
     s, e = resolve_period(period, start_date, end_date)
-    p: dict = {"lim": max(1, min(int(limit), 50))}
-    clauses = ["is_transfer = false"]
+    p = scope.uid_params({"lim": max(1, min(int(limit), 50))})
+    clauses = ["is_transfer = false", "account_id IN " + scope.VISIBLE_ACCOUNT_IDS]
     if merchant is not None:
-        clauses.append("merchant ILIKE :merchant")
+        clauses.append(_MERCHANT + " ILIKE :merchant")  # the masked text, so a ticker can't be probed
         p["merchant"] = f"%{merchant}%"
     if category is not None and category.strip():
         node = _find_category_node(category)
@@ -838,7 +866,7 @@ def find_transactions(
     if sign:
         clauses.append(sign)
     sql = (
-        "SELECT id, date, amount, category, merchant, account_id, currency, amount_idr "
+        "SELECT id, date, amount, category, " + _MERCHANT + ", account_id, currency, amount_idr "
         "FROM cashflow_transactions WHERE "
         + " AND ".join(clauses) + _date_clause(s, e, p) +
         " ORDER BY date DESC LIMIT :lim"
@@ -862,14 +890,13 @@ def find_platforms(name: str | None = None, limit: int = 10) -> dict:
     so the agent can resolve a platform name (e.g. "bibit") to a concrete
     platform_id before calling propose_add_holding. Rows are ordered by name.
     """
-    p: dict = {"lim": max(1, min(int(limit), 50))}
-    clauses = []
+    p = scope.uid_params({"lim": max(1, min(int(limit), 50))})
+    clauses = ["id IN " + scope.OWNED_PLATFORM_IDS]
     if name is not None:
         clauses.append("name ILIKE :name")
         p["name"] = f"%{name}%"
     sql = (
-        "SELECT id, name, kind FROM platforms" +
-        (" WHERE " + " AND ".join(clauses) if clauses else "") +
+        "SELECT id, name, kind FROM platforms WHERE " + " AND ".join(clauses) +
         " ORDER BY name LIMIT :lim"
     )
     with engine.connect() as c:
@@ -887,7 +914,7 @@ def find_accounts(name: str | None = None, limit: int = 10) -> dict:
 
     p: dict = {"lim": max(1, min(int(limit), 50))}
     with get_session_sync() as db:
-        q = db.query(Account)
+        q = db.query(Account).filter(Account.id.in_(scope.visible_account_ids()))
         if name is not None:
             q = q.filter(Account.name.ilike(f"%{name}%"))
         rows = [_account_to_dict(a) for a in q.order_by(Account.name).limit(p["lim"]).all()]
@@ -909,7 +936,7 @@ def _rollup_by_top(start, end) -> dict[str, float]:
     Same rollup as spending_by_category (_ROLLUP_FROM), so system trees,
     transfers and NULL-category rows are excluded.
     """
-    p: dict = {}
+    p = scope.uid_params()
     sql = (
         "SELECT COALESCE(p2.name, p1.name, c.name) AS top_name, ROUND(SUM(-t.amount_idr), 2) "
         + _ROLLUP_FROM + _date_clause(start, end, p) + " GROUP BY 1"
@@ -1185,6 +1212,7 @@ _RECURRING_SQL = (
     "WHERE t.amount < 0 AND t.is_transfer = false "
     "AND COALESCE(p2.is_system, p1.is_system, c.is_system, false) = false "
     "AND NOT EXISTS (SELECT 1 FROM portfolio_events pe WHERE pe.transaction_id = t.id) "
+    "AND t.account_id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
     "AND t.date >= :start ORDER BY t.date"
 )
 
@@ -1213,7 +1241,7 @@ def recurring_charges(months: int = 24, limit: int = 50) -> dict:
     start = today - timedelta(days=int(m * 30.44))
     with engine.connect() as c:
         fx_error = _flow_fx(c, start, None)
-        rows = c.execute(text(_RECURRING_SQL), {"start": start}).fetchall()
+        rows = c.execute(text(_RECURRING_SQL), scope.uid_params({"start": start})).fetchall()
     # A group cannot be valued without all its rows: refuse (counts only, no amounts).
     gaps = sum(1 for r in rows if r[8] != fx.BASE and r[9] is None)
     if fx_error or gaps:
@@ -1288,20 +1316,22 @@ CURRENT_THREAD_ID: contextvars.ContextVar[uuid.UUID | None] = contextvars.Contex
 
 
 def _account_ref(name: str) -> tuple[str, str] | None:
-    """(stored name, currency) of the account called `name`: exact first, then ignoring case.
-
-    None when nothing matches or several do, so a model's "bitget" can't skip the USD
-    guards here and then become a phantom IDR account at confirm.
-    """
+    """(stored name, currency) of the caller's visible account called `name`: exact first,
+    then ignoring case. None when nothing visible matches, so a model's "bitget" can't skip
+    the USD guards here and then become a phantom IDR account at confirm; another user's
+    account answers like a missing one. Two visible matches raise ValueError (never a guess)."""
     from sqlalchemy import func
 
     from backend.models import Account
 
     wanted = (name or "").strip()
     with get_session_sync() as db:
-        hits = db.query(Account).filter(Account.name == wanted).all() or (
-            db.query(Account).filter(func.lower(Account.name) == wanted.lower()).all())
-        return (hits[0].name, hits[0].currency) if len(hits) == 1 else None
+        visible = db.query(Account).filter(Account.id.in_(scope.visible_account_ids()))
+        hits = visible.filter(Account.name == wanted).all() or (
+            visible.filter(func.lower(Account.name) == wanted.lower()).all())
+        if len(hits) > 1:
+            raise ValueError(f"'{wanted}' matches more than one of your accounts; use find_accounts for the exact one")
+        return (hits[0].name, hits[0].currency) if hits else None
 
 
 def _unknown_account(tool: str, name: str) -> dict:
@@ -1330,6 +1360,8 @@ def _make_proposal(
 ) -> tuple[str, str]:
     """Insert a Proposal row; return (proposal_id_str, token).
 
+    The creator is the acting user, from the model default (no user in context fails closed).
+
     proposal_token is returned to the caller so the SSE answer event can carry
     it to the originating session — it is NEVER stored in the trace or returned
     by GET /proposals (T-02-07). `channel` picks the TTL from
@@ -1344,13 +1376,15 @@ def _make_proposal(
     paths must discard the returned token. With `db=` the row is added and
     flushed in the caller's transaction and NOT committed (used by MCP replace).
     """
+    from backend import scope
     from backend.models import Proposal
     from backend.proposals import ttl_for
 
     token = secrets.token_urlsafe(32)
     expires_at = datetime.datetime.now(timezone.utc) + ttl_for(channel)
 
-    def build() -> Proposal:
+    def build(session: Session) -> Proposal:
+        scope_ids = scope.proposal_scope_ids(session, operation, payload)
         return Proposal(
             token=token,
             operation=operation,
@@ -1361,15 +1395,16 @@ def _make_proposal(
             code=_new_code() if channel == "mcp" else None,
             supersedes_id=supersedes_id,
             turn_id=CURRENT_TURN_ID.get() if channel in ("chat", "upload") else None,
+            scope_account_ids=scope_ids,
         )
 
     if db is not None:
-        proposal = build()
+        proposal = build(db)
         db.add(proposal)
         db.flush()
         return str(proposal.id), token
     with get_session_sync() as own:
-        proposal = build()
+        proposal = build(own)
         own.add(proposal)
         own.commit()
         own.refresh(proposal)
@@ -1390,6 +1425,18 @@ def _tx_to_dict(tx) -> dict:
         "account_id": tx.account_id,
         "is_transfer": tx.is_transfer,
     }
+
+
+def _tx_before(db, tx) -> dict:
+    """_tx_to_dict as the caller may see it: a foreign coupon leg shows the masked label, no notes (D-24)."""
+    before = _tx_to_dict(tx)
+    label, foreign = db.execute(
+        text("SELECT " + merchant_mask("t") + ", " + coupon_of_other("t") + " FROM transactions t WHERE t.id = :tid"),
+        scope.uid_params({"tid": tx.id}),
+    ).one()
+    if foreign:
+        before["merchant"], before["notes"] = label, None
+    return before
 
 
 def _account_to_dict(acc) -> dict:
@@ -1473,13 +1520,12 @@ def propose_edit_transaction(
     """Propose editing a transaction. Only provided fields will be changed.
     Returns a proposal for user confirmation. Does NOT change any data — user must approve.
     """
-    from backend.models import Transaction
-
     with get_session_sync() as db:
-        tx = db.get(Transaction, transaction_id)
-        if tx is None:
-            return {"tool": "propose_edit_transaction", "error": f"Transaction {transaction_id} not found"}
-        before = _tx_to_dict(tx)
+        try:
+            tx = scope.require_transaction(db, transaction_id)
+        except scope.NotFound as e:
+            return {"tool": "propose_edit_transaction", "error": str(e)}
+        before = _tx_before(db, tx)
 
     after = {**before}
     if category is not None:
@@ -1510,13 +1556,12 @@ def propose_delete_transaction(transaction_id: int) -> dict:
     """Propose deleting a transaction. Returns a proposal for user confirmation.
     Does NOT delete any data — user must approve.
     """
-    from backend.models import Transaction
-
     with get_session_sync() as db:
-        tx = db.get(Transaction, transaction_id)
-        if tx is None:
-            return {"tool": "propose_delete_transaction", "error": f"Transaction {transaction_id} not found"}
-        before = _tx_to_dict(tx)
+        try:
+            tx = scope.require_transaction(db, transaction_id)
+        except scope.NotFound as e:
+            return {"tool": "propose_delete_transaction", "error": str(e)}
+        before = _tx_before(db, tx)
 
     payload = {
         "operation": "delete_transaction",
@@ -1563,21 +1608,22 @@ def propose_edit_account(
     """Propose editing an account. Only provided fields will be changed.
     Returns a proposal for user confirmation. Does NOT change any data — user must approve.
     """
-    from backend.models import Account
+    from backend.writes import edit_account_reason
 
     with get_session_sync() as db:
-        acc = db.get(Account, account_id)
-        if acc is None:
-            return {"tool": "propose_edit_account", "error": f"Account {account_id} not found"}
-        before = _account_to_dict(acc)
-
-    after = {**before}
-    if name is not None:
-        after["name"] = name
-    if type is not None:
-        after["type"] = type
-    if currency is not None:
-        after["currency"] = currency
+        try:
+            acc = scope.require_account(db, account_id)
+            before = _account_to_dict(acc)
+            after = {**before}
+            if name is not None:
+                after["name"] = name
+            if type is not None:
+                after["type"] = type
+            if currency is not None:
+                after["currency"] = currency
+            scope.require_owned_account(db, account_id, edit_account_reason(acc, after))
+        except (scope.NotFound, ValueError) as e:
+            return {"tool": "propose_edit_account", "error": str(e)}
 
     payload = {
         "operation": "edit_account",
@@ -1598,12 +1644,11 @@ def propose_delete_account(account_id: int) -> dict:
     """Propose deleting an account. Blocked if the account has any transactions — reassign them first.
     Returns a proposal for user confirmation if allowed. Does NOT delete any data — user must approve.
     """
-    from backend.models import Account
-
     with get_session_sync() as db:
-        acc = db.get(Account, account_id)
-        if acc is None:
-            return {"tool": "propose_delete_account", "error": f"Account {account_id} not found"}
+        try:
+            acc = scope.require_owned_account(db, account_id, "Only the account's owner can delete it")
+        except (scope.NotFound, ValueError) as e:
+            return {"tool": "propose_delete_account", "error": str(e)}
 
         # D-06: block orphaning delete — count dependent transactions
         count_sql = "SELECT COUNT(*) FROM transactions WHERE account_id = :aid"
@@ -1642,6 +1687,10 @@ def propose_rename_category(old_name: str, new_name: str) -> dict:
     real category or new_name collides with a sibling. Returns a proposal
     for user confirmation — never changes data directly.
     """
+    try:
+        scope.require_admin("Only the admin can rename categories")
+    except ValueError as e:
+        return {"tool": "propose_rename_category", "error": str(e)}
     with engine.connect() as c:
         row = c.execute(
             text("SELECT id, parent_id FROM categories WHERE name = :n LIMIT 1"),
@@ -1687,6 +1736,10 @@ def propose_merge_category(from_name: str, into_name: str) -> dict:
     the source must have no child subcategories. Returns a proposal for
     user confirmation — never changes data directly.
     """
+    try:
+        scope.require_admin("Only the admin can merge categories")
+    except ValueError as e:
+        return {"tool": "propose_merge_category", "error": str(e)}
     with engine.connect() as c:
         src = c.execute(
             text("SELECT id FROM categories WHERE name = :n LIMIT 1"),
@@ -1732,6 +1785,16 @@ def propose_merge_category(from_name: str, into_name: str) -> dict:
     }
 
 
+def _missing_platform(tool: str, platform_id) -> dict | None:
+    """The error answer when `platform_id` is missing or not the caller's own (D-24); None when it is theirs."""
+    with get_session_sync() as db:
+        try:
+            scope.require_platform(db, platform_id)
+        except scope.NotFound as e:
+            return {"tool": tool, "error": str(e)}
+    return None
+
+
 def propose_add_holding(
     ticker: str,
     quantity: float,
@@ -1746,6 +1809,8 @@ def propose_add_holding(
     platform_id is required by the holdings schema (multi-platform, D-17) — use
     find_platforms to resolve a platform name to its id before calling this.
     """
+    if platform_id is not None and (refused := _missing_platform("propose_add_holding", platform_id)):
+        return refused
     after = {
         "ticker": ticker,
         "quantity": str(Decimal(str(quantity))),
@@ -1779,12 +1844,11 @@ def propose_edit_holding(
     Returns a proposal for user confirmation. Does NOT change any data — user must approve.
     D-05: holdings row CRUD only, no portfolio_events.
     """
-    from backend.models import Holding
-
     with get_session_sync() as db:
-        h = db.get(Holding, holding_id)
-        if h is None:
-            return {"tool": "propose_edit_holding", "error": f"Holding {holding_id} not found"}
+        try:
+            h = scope.require_holding(db, holding_id)
+        except scope.NotFound as e:
+            return {"tool": "propose_edit_holding", "error": str(e)}
         before = _holding_to_dict(h)
 
     after = {**before}
@@ -1818,13 +1882,13 @@ def propose_delete_holding(holding_id: int) -> dict:
     """Propose deleting a holding. Returns a proposal for user confirmation.
     Does NOT delete any data — user must approve. D-05: holdings row CRUD only, no portfolio_events.
     """
-    from backend.models import Holding
     from backend.writes import holding_delete_refusal
 
     with get_session_sync() as db:
-        h = db.get(Holding, holding_id)
-        if h is None:
-            return {"tool": "propose_delete_holding", "error": f"Holding {holding_id} not found"}
+        try:
+            h = scope.require_holding(db, holding_id)
+        except scope.NotFound as e:
+            return {"tool": "propose_delete_holding", "error": str(e)}
         refusal = holding_delete_refusal(db, h)
         if refusal:
             return {"tool": "propose_delete_holding", "error": refusal}
@@ -1923,7 +1987,9 @@ def _funded_after(
     from backend.models import Account
 
     with get_session_sync() as db:  # a trade is funded from a liquid account only (OD-2)
-        if db.query(Account.type).filter(Account.name == source_account_name).scalar() != "liquid":
+        if db.query(Account.type).filter(
+            Account.name == source_account_name, Account.id.in_(scope.visible_account_ids())
+        ).scalar() != "liquid":
             return None
     return {
         "source_account_name": source_account_name,
@@ -1979,6 +2045,8 @@ def propose_add_funded_buy(
     and a cash_amount of what the account actually paid. Returns a proposal
     for user confirmation — never moves money directly.
     """
+    if refused := _missing_platform("propose_add_funded_buy", platform_id):
+        return refused
     after = _funded_after(source_account_name, platform_id, ticker, quantity, price,
                           cash_amount, event_currency, date, notes, asset_type, fee, fee_kind)
     if after is None:
@@ -2021,6 +2089,8 @@ def propose_add_funded_sell(
     proceeds, and cash_amount is then net of it. Returns a proposal for user
     confirmation — never moves money directly.
     """
+    if refused := _missing_platform("propose_add_funded_sell", platform_id):
+        return refused
     after = _funded_after(source_account_name, platform_id, ticker, quantity, price,
                           cash_amount, event_currency, date, notes, asset_type, fee, fee_kind)
     if after is None:
@@ -2043,13 +2113,11 @@ def propose_add_balance_adjustment(account_id: int, target_balance: float) -> di
     proposal for user confirmation. Does NOT change any data — user must
     approve.
     """
-    from backend.models import Account
-
     with get_session_sync() as db:
-        acc = db.get(Account, account_id)
-        if acc is None:
-            return {"tool": "propose_add_balance_adjustment", "error": f"Account {account_id} not found"}
-        acc_name = acc.name
+        try:
+            acc_name = scope.require_account(db, account_id).name
+        except scope.NotFound as e:
+            return {"tool": "propose_add_balance_adjustment", "error": str(e)}
 
     payload = {
         "operation": "add_balance_adjustment",
@@ -2086,6 +2154,7 @@ def _plain_tool(fn):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        scope.current_user_id()  # fail closed before any read (D-09)
         return _plain_numbers(fn(*_plain_numbers(args), **_plain_numbers(kwargs)))
 
     return wrapper

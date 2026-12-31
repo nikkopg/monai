@@ -49,6 +49,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from backend import scope
 from backend.db import SessionLocal
 from backend.models import FxRateCache
 
@@ -388,10 +389,13 @@ def warm_recent_rates(db: Session) -> int:
 # Transaction days (non-IDR) with no USD->IDR cache row in [d - 7, d]. The
 # window is character-for-character the transactions_idr view's (migration 020),
 # so this pre-check and the view never disagree. NULL bounds mean unbounded.
-_GAP_SQL = text("""
+# Only the caller's visible accounts: another user's gap must neither refuse this
+# user's total nor appear in the FxUnavailable text (Phase 48 review CR-01).
+_GAP_SQL = text(f"""
     SELECT DISTINCT t.date::date AS d
     FROM transactions t
     WHERE t.currency != 'IDR'
+      AND t.account_id IN {scope.VISIBLE_ACCOUNT_IDS}
       AND (CAST(:lo AS date) IS NULL OR t.date::date >= CAST(:lo AS date))
       AND (CAST(:hi AS date) IS NULL OR t.date::date <= CAST(:hi AS date))
       AND NOT EXISTS (
@@ -416,7 +420,7 @@ def ensure_flow_rates(db: Session, start: date | None = None, end: date | None =
     counts as covered even if a closer published rate exists; flagged for
     Phase 43.
     """
-    params = {"lo": start, "hi": end}
+    params = scope.uid_params({"lo": start, "hi": end})
     gaps = list(db.execute(_GAP_SQL, params).scalars())
     if not gaps:
         return 0

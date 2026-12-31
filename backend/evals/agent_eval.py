@@ -455,7 +455,7 @@ def _self_check() -> None:
     # client, must still purge every proposal id collected so far. The DB
     # and LLM hooks are stubbed, so this stays offline.
     g = globals()
-    saved = {k: g[k] for k in ("_check_db", "_seed", "_header_line", "_run_case", "_purge")}
+    saved = {k: g[k] for k in ("_admin_id", "_check_db", "_seed", "_header_line", "_run_case", "_purge")}
     purged: list[list[str]] = []
 
     async def interrupted_case(question: str, proposal_ids: list[str], history=None) -> dict:
@@ -467,8 +467,8 @@ def _self_check() -> None:
 
     try:
         g.update(
-            _check_db=lambda: None, _seed=lambda: None, _header_line=lambda: "(stub header)",
-            _run_case=interrupted_case, _purge=lambda ids: purged.append(list(ids)),
+            _admin_id=lambda: 1, _check_db=lambda: None, _seed=lambda: None,
+            _header_line=lambda: "(stub header)", _run_case=interrupted_case, _purge=lambda ids: purged.append(list(ids)),
         )
         try:
             main([])
@@ -688,6 +688,20 @@ def _purge(proposal_ids: list[str]) -> None:
         )
 
 
+# The eval acts as the admin (Phase 47 D-15, D-21): raw seed INSERTs name the owner in SQL,
+# and main() puts the same user in context for the ORM paths.
+_ADMIN_SQL = "(SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)"
+
+
+def _admin_id() -> int:
+    from backend import users
+
+    p = users.principal_for(None)
+    if p is None:
+        raise SystemExit("no active admin in the eval database")
+    return p.user_id
+
+
 def _seed() -> None:
     """Purge any leftovers from a killed prior run (the seed names are
     unique), then commit the account/categories/four transactions in one
@@ -702,8 +716,8 @@ def _seed() -> None:
     with engine.begin() as c:
         account_id = c.execute(
             sa_text(
-                "INSERT INTO accounts (name, type, currency) "
-                "VALUES (:name, 'liquid', 'IDR') RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES (:name, 'liquid', 'IDR', " + _ADMIN_SQL + ") RETURNING id"
             ),
             {"name": ACCOUNT},
         ).scalar()
@@ -733,13 +747,16 @@ def _seed() -> None:
         # Phase 45: the USD account, its category, one Saturday expense and the Friday rate.
         usd_id = c.execute(
             sa_text(
-                "INSERT INTO accounts (name, type, currency) "
-                "VALUES (:name, 'liquid', 'USD') RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES (:name, 'liquid', 'USD', " + _ADMIN_SQL + ") RETURNING id"
             ),
             {"name": USD_ACCOUNT},
         ).scalar()
         c.execute(
-            sa_text("INSERT INTO accounts (name, type, currency) VALUES (:name, 'liquid', 'IDR')"),
+            sa_text(
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES (:name, 'liquid', 'IDR', " + _ADMIN_SQL + ")"
+            ),
             {"name": IDR_BANK},
         )
         usd_cat_id = c.execute(
@@ -773,8 +790,8 @@ def _seed() -> None:
         ).scalar()
         platform_id = c.execute(
             sa_text(
-                "INSERT INTO platforms (name, kind) VALUES (:n, 'test') "
-                "ON CONFLICT (name) DO UPDATE SET kind = 'test' RETURNING id"
+                "INSERT INTO platforms (name, kind, owner_user_id) VALUES (:n, 'test', " + _ADMIN_SQL + ") "
+                "ON CONFLICT (owner_user_id, name) DO UPDATE SET kind = 'test' RETURNING id"
             ),
             {"n": EVAL_PLATFORM},
         ).scalar()
@@ -1859,6 +1876,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_check:
         _self_check()
         return 0
+
+    from backend import scope
+
+    scope.CURRENT_USER_ID.set(_admin_id())
 
     # The probes and cases 1-20 must never see the owner's real skills (WR-03):
     # scan an empty folder; _fixture_skill scopes case 21's own and restores this.

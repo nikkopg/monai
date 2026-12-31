@@ -218,3 +218,43 @@ test.describe("plan bar and Approve all (LOOP-04)", () => {
     expect(calls.map((c) => c.id)).toEqual([ids.a]);
   });
 });
+
+test.describe("a proposal someone else already decided (D-08)", () => {
+  test("a 409 on confirm names who approved it and drops the buttons", async ({ page }) => {
+    await setup(page, [proposal(ids.a)], [ids.a]);
+    await mockConfirm(page, () => ({
+      status: 409,
+      json: { detail: "Already approved by sam", status: "confirmed", decided_by: "sam" },
+    }));
+    await page.goto(`/chat?thread=${TID}`);
+    await approve(page).click();
+    await expect(page.getByRole("status").filter({ hasText: "Already approved by sam" })).toBeVisible();
+    await expect(approve(page)).toHaveCount(0);
+    await expect(reject(page)).toHaveCount(0);
+    await expect(page.getByText("Already approved by sam")).toHaveCSS("color", "rgb(111, 104, 87)");
+  });
+
+  test("a 409 on reject names who rejected it", async ({ page }) => {
+    await setup(page, [proposal(ids.a)], [ids.a]);
+    await page.route(/\/api\/proposals\/[0-9a-f-]{36}\/reject$/, (route) =>
+      route.fulfill({
+        status: 409,
+        json: { detail: "Already rejected by sam", status: "rejected", decided_by: "sam" },
+      }),
+    );
+    await page.goto(`/chat?thread=${TID}`);
+    await reject(page).click();
+    await expect(page.getByRole("status").filter({ hasText: "Already rejected by sam" })).toBeVisible();
+    await expect(approve(page)).toHaveCount(0);
+  });
+
+  test("a 409 with no decided_by keeps today's error line and the buttons", async ({ page }) => {
+    await setup(page, [proposal(ids.a)], [ids.a]);
+    await mockConfirm(page, () => ({ status: 409, json: { detail: "Proposal already confirmed" } }));
+    await page.goto(`/chat?thread=${TID}`);
+    await approve(page).click();
+    await expect(page.getByText("Proposal already confirmed")).toBeVisible();
+    await expect(page.getByText(/^Already (approved|rejected) by/)).toHaveCount(0);
+    await expect(reject(page)).toBeVisible();
+  });
+});

@@ -120,8 +120,8 @@ def db_available():
         c.execute(text("DELETE FROM accounts WHERE name = 'ZZ Tools Seed Account'"))
         ids["account"] = c.execute(
             text(
-                "INSERT INTO accounts (name, type, currency) "
-                "VALUES ('ZZ Tools Seed Account', 'liquid', 'IDR') RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES ('ZZ Tools Seed Account', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"
             )
         ).scalar()
         ids["food"] = c.execute(
@@ -323,8 +323,8 @@ class TestToolSQL:
 
         with engine.connect() as c:
             new_id = c.execute(text(
-                "INSERT INTO platforms (name, kind) VALUES ('ZZ Test Bitplatform', 'exchange') "
-                "ON CONFLICT (name) DO NOTHING RETURNING id"
+                "INSERT INTO platforms (name, kind, owner_user_id) VALUES ('ZZ Test Bitplatform', 'exchange', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
+                "ON CONFLICT (owner_user_id, name) DO NOTHING RETURNING id"
             )).scalar()
             c.commit()
         if new_id is not None:
@@ -355,8 +355,8 @@ class TestToolSQL:
 
         with engine.connect() as c:
             new_id = c.execute(text(
-                "INSERT INTO accounts (name, type, currency) VALUES ('ZZ Test BCA', 'liquid', 'IDR') "
-                "ON CONFLICT (name) DO NOTHING RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('ZZ Test BCA', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
+                "ON CONFLICT (owner_user_id, name) DO NOTHING RETURNING id"
             )).scalar()
             c.commit()
         if new_id is not None:
@@ -377,11 +377,22 @@ class TestToolSQL:
         assert "find_accounts" in TOOLS
 
     def test_propose_add_holding_includes_platform_id(self, db_available):
+        from sqlalchemy import text
+        from backend.db import engine
         from backend.tools import propose_add_holding
-        proposal = propose_add_holding(
-            ticker="ZZTEST", quantity=1, avg_cost=100, platform_id=42
-        )
-        assert proposal["after"]["platform_id"] == 42
+
+        with engine.begin() as c:  # the platform must be the caller's own (49-04)
+            pid = c.execute(text(
+                "INSERT INTO platforms (name, kind, currency, owner_user_id) VALUES "
+                "('ZZ Tools Seed Platform', 'test', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
+                "RETURNING id")).scalar()
+        try:
+            proposal = propose_add_holding(ticker="ZZTEST", quantity=1, avg_cost=100, platform_id=pid)
+            assert proposal["after"]["platform_id"] == pid
+        finally:
+            with engine.begin() as c:
+                c.execute(text("DELETE FROM proposals WHERE payload::text LIKE '%ZZTEST%'"))
+                c.execute(text("DELETE FROM platforms WHERE id = :i"), {"i": pid})
 
 
 def test_spending_before_after_purchase(db_available):
@@ -405,8 +416,8 @@ def test_spending_before_after_purchase(db_available):
         # portfolio_events.platform_id is NOT NULL + FK since quick 260711-rb2 —
         # get-or-create a throwaway platform for the pivot event.
         plat_id = c.execute(
-            text("INSERT INTO platforms (name, kind) VALUES ('zz-corr-plat', 'test') "
-                 "ON CONFLICT (name) DO UPDATE SET kind = 'test' RETURNING id")
+            text("INSERT INTO platforms (name, kind, owner_user_id) VALUES ('zz-corr-plat', 'test', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
+                 "ON CONFLICT (owner_user_id, name) DO UPDATE SET kind = 'test' RETURNING id")
         ).scalar()
         c.execute(
             text("INSERT INTO portfolio_events (date, ticker, event_type, quantity, price, platform_id) "
@@ -420,20 +431,24 @@ def test_spending_before_after_purchase(db_available):
                  "VALUES (:n, NULL, 'expense', false) RETURNING id"),
             {"n": CATEGORY},
         ).scalar()
+        acct = c.execute(
+            text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('zz-tools-acct', 'liquid', 'IDR', "
+                 "(SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")
+        ).scalar()
         c.execute(
-            text("INSERT INTO transactions (date, amount, currency, category, category_id, is_transfer) "
-                 "VALUES (:d, -100, 'IDR', :cat, :cid, false)"),
-            {"d": before_day, "cat": CATEGORY, "cid": cat_id},
+            text("INSERT INTO transactions (date, amount, currency, category, category_id, account_id, is_transfer) "
+                 "VALUES (:d, -100, 'IDR', :cat, :cid, :aid, false)"),
+            {"d": before_day, "cat": CATEGORY, "cid": cat_id, "aid": acct},
         )
         c.execute(
-            text("INSERT INTO transactions (date, amount, currency, category, category_id, is_transfer) "
-                 "VALUES (:d, -300, 'IDR', :cat, :cid, false)"),
-            {"d": after_day, "cat": CATEGORY, "cid": cat_id},
+            text("INSERT INTO transactions (date, amount, currency, category, category_id, account_id, is_transfer) "
+                 "VALUES (:d, -300, 'IDR', :cat, :cid, :aid, false)"),
+            {"d": after_day, "cat": CATEGORY, "cid": cat_id, "aid": acct},
         )
         c.execute(
-            text("INSERT INTO transactions (date, amount, currency, category, category_id, is_transfer) "
-                 "VALUES (:d, -50, 'IDR', :cat, :cid, false)"),
-            {"d": pivot, "cat": CATEGORY, "cid": cat_id},  # boundary: pivot day counts as "after"
+            text("INSERT INTO transactions (date, amount, currency, category, category_id, account_id, is_transfer) "
+                 "VALUES (:d, -50, 'IDR', :cat, :cid, :aid, false)"),
+            {"d": pivot, "cat": CATEGORY, "cid": cat_id, "aid": acct},  # boundary: pivot day counts as "after"
         )
 
     try:
@@ -455,6 +470,7 @@ def test_spending_before_after_purchase(db_available):
         with engine.begin() as c:
             c.execute(text("DELETE FROM portfolio_events WHERE ticker = :t"), {"t": TICKER})
             c.execute(text("DELETE FROM transactions WHERE category = :cat"), {"cat": CATEGORY})
+            c.execute(text("DELETE FROM accounts WHERE name = 'zz-tools-acct'"))
             c.execute(text("DELETE FROM categories WHERE name = :cat"), {"cat": CATEGORY})
 
 
@@ -504,23 +520,28 @@ def category_tree(db_available):
                  "VALUES (:n, NULL, 'expense', true) RETURNING id"),
             {"n": SYSTEM},
         ).scalar()
+        acct = c.execute(
+            text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('zz-tools-acct', 'liquid', 'IDR', "
+                 "(SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")
+        ).scalar()
 
         for key, amount in (("root", -100), ("child", -200), ("grandchild", -300), ("system", -50)):
             c.execute(text(
-                "INSERT INTO transactions (date, amount, currency, category_id, is_transfer) "
-                "VALUES (:d, :amt, 'IDR', :cid, false)"
-            ), {"d": today, "amt": amount, "cid": ids[key]})
+                "INSERT INTO transactions (date, amount, currency, category_id, account_id, is_transfer) "
+                "VALUES (:d, :amt, 'IDR', :cid, :aid, false)"
+            ), {"d": today, "amt": amount, "cid": ids[key], "aid": acct})
         # Transfer-flagged transaction attached to the root — must not inflate
         # the root's spending total regardless of its category (D-12).
         c.execute(text(
-            "INSERT INTO transactions (date, amount, currency, category_id, is_transfer) "
-            "VALUES (:d, -999, 'IDR', :cid, true)"
-        ), {"d": today, "cid": ids["root"]})
+            "INSERT INTO transactions (date, amount, currency, category_id, account_id, is_transfer) "
+            "VALUES (:d, -999, 'IDR', :cid, :aid, true)"
+        ), {"d": today, "cid": ids["root"], "aid": acct})
 
     yield {"root": ROOT, "child": CHILD, "grandchild": GRANDCHILD, "system": SYSTEM, "ids": ids}
 
     with engine.begin() as c:
         c.execute(text("DELETE FROM transactions WHERE category_id = ANY(:ids)"), {"ids": list(ids.values())})
+        c.execute(text("DELETE FROM accounts WHERE name = 'zz-tools-acct'"))
         for key in ("grandchild", "child", "root", "system"):
             c.execute(text("DELETE FROM categories WHERE id = :id"), {"id": ids[key]})
 

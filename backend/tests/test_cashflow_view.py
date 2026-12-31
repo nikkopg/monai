@@ -16,6 +16,7 @@ its required seeded shape as a precondition before checking the invariant.
 import pytest
 from sqlalchemy import text
 
+from backend import scope
 from backend.db import engine
 
 
@@ -37,14 +38,14 @@ def _seed_cashflow_rows():
         c.execute(text("DELETE FROM accounts WHERE name IN ('zz-cfv-invest', 'zz-cfv-liquid')"))
         account_ids["invest"] = c.execute(
             text(
-                "INSERT INTO accounts (name, type, currency) "
-                "VALUES ('zz-cfv-invest', 'investment', 'IDR') RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES ('zz-cfv-invest', 'investment', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"
             )
         ).scalar()
         account_ids["liquid"] = c.execute(
             text(
-                "INSERT INTO accounts (name, type, currency) "
-                "VALUES ('zz-cfv-liquid', 'liquid', 'IDR') RETURNING id"
+                "INSERT INTO accounts (name, type, currency, owner_user_id) "
+                "VALUES ('zz-cfv-liquid', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"
             )
         ).scalar()
         for d, amt, account_key in (
@@ -158,8 +159,9 @@ def test_tools_spending_excludes_investment():
         view_total = conn.execute(
             text(
                 "SELECT COALESCE(SUM(-amount), 0) FROM cashflow_transactions "
-                "WHERE amount < 0 AND is_transfer = false"
-            )
+                "WHERE amount < 0 AND is_transfer = false AND account_id IN " + scope.VISIBLE_ACCOUNT_IDS
+            ),
+            scope.uid_params(),  # tools count the caller's visible accounts only (Phase 48)
         ).scalar()
 
     tools_total = tools.spending_total(period="all_time")["total"]

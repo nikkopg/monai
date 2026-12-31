@@ -16,14 +16,18 @@ Every apply_* function:
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
+from backend import fx
 from backend.importer import _get_or_create_account
 from backend.models import (
     Account, AuditLog, Category, ClosedPosition, Holding, Platform, PortfolioEvent, PriceCache, Transaction,
 )
 from backend.portfolio import filled_quantity, recompute_holding_from_events
+from backend import scope
+from backend.scope import CURRENT_USER_ID, current_user_id
 
 # Mirrors migration 020's CHECK on accounts.currency; fx.py names only BASE.
 ACCOUNT_CURRENCIES = ("IDR", "USD")
@@ -65,7 +69,7 @@ def apply_add_transaction(db: Session, after: dict) -> Transaction:
     """
     account_name = after.get("account", "Unknown")
     # Check the currency BEFORE creating the account, so a refusal never leaves a stray flushed row.
-    existing = db.query(Account).filter(Account.name == account_name).one_or_none()
+    existing = scope.resolve_writable_account(db, account_name)
     target = existing.currency if existing is not None else "IDR"  # auto-created accounts are IDR
     given = (after.get("currency") or "").strip().upper()
     if given and given != target:
@@ -138,6 +142,7 @@ def apply_add_balance_adjustment(
     there would silently hand the model a capability to rewrite financial
     history.
     """
+    account = scope.require_account(db, account_id)  # first: a missing or hidden id writes nothing
     next_adjustment = None
     if as_of is not None:
         if not isinstance(as_of, date):
@@ -185,10 +190,9 @@ def apply_add_balance_adjustment(
         ).scalar()
     # Quantize to the column's 2 dp so the audit row records what is stored (WR-03).
     delta = (Decimal(str(target_balance)) - Decimal(str(current))).quantize(Decimal("0.01"), ROUND_HALF_UP)
-    account = db.get(Account, account_id)
     after = {
-        "account": account.name if account is not None else "Unknown",
-        "currency": account.currency if account is not None else "IDR",
+        "account": account.name,
+        "currency": account.currency,
         # LOAD-BEARING: str(), not the Decimal itself — AuditLog JSON-serializes
         # `after`, and apply_add_transaction re-applies Decimal(str(x)) on its own.
         "amount": str(delta),
@@ -212,6 +216,19 @@ def apply_add_balance_adjustment(
     return apply_add_transaction(db, after)
 
 
+TRADE_LOCKED = "This is part of an investment trade; change it from the investment"
+TRANSFER_LOCKED = "This transfer touches an account you can't change"
+
+
+def _refuse_locked_leg(db: Session, tx: Transaction) -> None:
+    """A funded buy, sell or coupon cash leg moves only with its trade, and only the platform's owner may (D-22)."""
+    foreign = db.query(PortfolioEvent.id).filter(
+        PortfolioEvent.transaction_id == tx.id, PortfolioEvent.platform_id.not_in(scope.owned_platform_ids())
+    ).first()
+    if foreign is not None:
+        raise ValueError(TRADE_LOCKED)
+
+
 def apply_edit_transaction(
     db: Session, tx_id: int, after: dict, before: dict | None, allow_paired: bool = False
 ) -> Transaction:
@@ -220,9 +237,8 @@ def apply_edit_transaction(
     Coupon link (261117-rw1): a new amount on a coupon's income leg also sets its dividend
     event to quantity 1 x that amount (refused when not above 0). Funded buy/sell legs are left alone.
     """
-    tx = db.get(Transaction, tx_id)
-    if tx is None:
-        raise ValueError(f"Transaction {tx_id} not found during confirm")
+    tx = scope.require_transaction(db, tx_id)  # a hidden id reads like a missing one (D-03)
+    _refuse_locked_leg(db, tx)
     if tx.transfer_pair_id is not None and not allow_paired:
         raise ValueError(
             f"Transaction {tx_id} is one leg of transfer pair {tx.transfer_pair_id} — "
@@ -257,9 +273,13 @@ def apply_edit_transaction(
 
 
 def apply_delete_transaction(db: Session, tx_id: int, before: dict | None, allow_paired: bool = False) -> None:
-    """Delete a transaction by id (no-op if already gone) and audit it."""
-    tx = db.get(Transaction, tx_id)
+    """Delete a transaction by id (no-op if already gone or not visible) and audit it."""
+    try:
+        tx = scope.require_transaction(db, tx_id)
+    except scope.NotFound:
+        tx = None  # a foreign id does what a missing one does: nothing is deleted (D-03)
     if tx is not None:
+        _refuse_locked_leg(db, tx)
         if tx.transfer_pair_id is not None and not allow_paired:
             raise ValueError(
                 f"Transaction {tx_id} is one leg of transfer pair {tx.transfer_pair_id} — "
@@ -300,17 +320,21 @@ def apply_delete_transaction_or_pair(db: Session, tx_id: int, before: dict | Non
     apply_delete_portfolio_event (it deletes and audits the leg, then recomputes). The
     coupling lives here, not in apply_delete_transaction, which that primitive calls.
     """
+    tx = scope.require_transaction(db, tx_id)  # hidden or gone: NotFound, the confirm path's 422; no audit row
+    _refuse_locked_leg(db, tx)  # before the coupon branch, so a non-owner gets the 422, not a 404
     coupon_ev = db.query(PortfolioEvent).filter(
         PortfolioEvent.transaction_id == tx_id, PortfolioEvent.event_type == "dividend"
     ).one_or_none()
     if coupon_ev is not None:
         apply_delete_portfolio_event(db, coupon_ev.id, _portfolio_event_snapshot(coupon_ev))
         return [tx_id]
-    tx = db.get(Transaction, tx_id)
-    if tx is not None and tx.transfer_pair_id is not None:
+    if tx.transfer_pair_id is not None:
         legs = db.query(Transaction).filter(
             Transaction.transfer_pair_id == tx.transfer_pair_id
         ).all()
+        writable = set(db.scalars(scope.visible_account_ids()))
+        if any(leg.account_id not in writable for leg in legs):  # both legs or neither (D-19)
+            raise ValueError(TRANSFER_LOCKED)
         for leg in legs:
             leg_before = before if leg.id == tx_id else _transaction_snapshot(leg)
             apply_delete_transaction(db, leg.id, leg_before, allow_paired=True)
@@ -325,7 +349,7 @@ def currency_of_account(db: Session, name: str) -> str:
     A missing account reads as "IDR": apply_add_transaction would auto-create
     it as IDR, so that is the currency its leg would carry.
     """
-    acc = db.query(Account).filter(Account.name == name).one_or_none()
+    acc = scope.resolve_writable_account(db, name)
     return acc.currency if acc is not None else "IDR"
 
 
@@ -362,6 +386,10 @@ def apply_add_transfer(
     a `to_amount` that differs is refused. Every refusal happens before either
     leg is written, so it leaves nothing behind.
     """
+    for leg in (leg_a_after, leg_b_after):  # both names first: a transfer never creates an account (D-19)
+        name = leg.get("account", "Unknown")
+        if scope.resolve_writable_account(db, name) is None:
+            raise ValueError(f"No account is called '{name}'; nothing was saved")
     given = None if to_amount is None else _positive_amount(to_amount, "to_amount")
     a = currency_of_account(db, leg_a_after.get("account", "Unknown"))
     b = currency_of_account(db, leg_b_after.get("account", "Unknown"))
@@ -373,8 +401,17 @@ def apply_add_transfer(
         raise ValueError(f"A transfer between two {a} accounts moves one amount; record a fee as a separate expense")
     leg_a = apply_add_transaction(db, {**leg_a_after, "is_transfer": True})
     leg_b = apply_add_transaction(db, {**leg_b_after, "is_transfer": True})
-    leg_a.transfer_pair_id = leg_a.id
-    leg_b.transfer_pair_id = leg_a.id
+    # One UPDATE naming updated_by_user_id explicitly, so the column's onupdate doesn't
+    # stamp a brand-new pair as edited (D-12). Then mirror the value onto the in-session
+    # legs as already-committed state, so later reads in this session see the pair.
+    db.execute(
+        update(Transaction)
+        .where(Transaction.id.in_((leg_a.id, leg_b.id)))
+        .values(transfer_pair_id=leg_a.id, updated_by_user_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    for leg in (leg_a, leg_b):
+        set_committed_value(leg, "transfer_pair_id", leg_a.id)
     return leg_a, leg_b
 
 
@@ -392,7 +429,7 @@ def _require_liquid_account(db: Session, name: str) -> None:
     Runs first in both funded primitives, so a refusal precedes every write and
     apply_add_transaction's auto-create of an unknown name can't be reached from a trade.
     """
-    acct = db.query(Account).filter(Account.name == name).first()
+    acct = scope.resolve_writable_account(db, name)
     if acct is None or acct.type != "liquid":
         raise ValueError(f"No liquid account is called '{name}'; trades are funded from a liquid account. Nothing was saved")
 
@@ -464,6 +501,19 @@ def _fee_fields(event_type: str, after: dict) -> dict:
     return {"quantity": _fmt_qty(stored), "fee": _fmt_qty(fee), "fee_kind": kind}
 
 
+COUPON_ACCOUNT_REFUSED = "The coupon account must be a liquid IDR account; nothing was saved"
+
+
+def _coupon_account(db: Session, account_id) -> Account:
+    """A coupon account in the caller's visible set; a foreign or missing id gets the same refusal (D-20)."""
+    if account_id is None:
+        raise ValueError(COUPON_ACCOUNT_REFUSED)
+    try:
+        return scope.require_account(db, account_id)  # explicit check, never an IntegrityError
+    except scope.NotFound:
+        raise ValueError(COUPON_ACCOUNT_REFUSED)
+
+
 def _set_bond_terms(db: Session, holding: Holding, terms: dict) -> None:
     """Validate SBN coupon terms and set the six Holding columns (quick 261117-rw1).
 
@@ -474,9 +524,9 @@ def _set_bond_terms(db: Session, holding: Holding, terms: dict) -> None:
         raise ValueError("Coupon terms need asset type bond; nothing was saved")
     if holding.currency != "IDR":
         raise ValueError("SBN bonds are IDR only; nothing was saved")
-    acct = db.get(Account, terms.get("coupon_account_id"))  # explicit FK check, never an IntegrityError
-    if acct is None or acct.type != "liquid" or acct.currency != "IDR":
-        raise ValueError("The coupon account must be a liquid IDR account; nothing was saved")
+    acct = _coupon_account(db, terms.get("coupon_account_id"))
+    if acct.type != "liquid" or acct.currency != "IDR":
+        raise ValueError(COUPON_ACCOUNT_REFUSED)
     try:
         rate = Decimal(str(terms["rate"]))
         tax_pct = Decimal(str(terms.get("tax_pct", 10)))
@@ -521,6 +571,7 @@ def apply_add_funded_buy(db: Session, after: dict) -> dict:
     stored net (quantity - fee), a cash fee leaves it as entered, and the cash leg
     is never derived from the fee. Does NOT commit.
     """
+    scope.require_platform(db, after["platform_id"])  # first: a foreign platform id writes nothing (D-07)
     _require_liquid_account(db, after["source_account_name"])
     fee_fields = _fee_fields("buy", after)  # refuses before any write
     ev_ccy = _funded_event_currency(db, after)
@@ -563,10 +614,11 @@ def apply_add_coupon(db: Session, after: dict) -> dict:
     so cashflow counts it as income); the dividend event is quantity 1 at the net amount, so
     realized P&L rises by exactly that and quantity / avg cost stay put. Does NOT commit.
     """
-    acct = db.get(Account, after["account_id"]) if after.get("account_id") is not None else None
-    if acct is None or acct.type != "liquid" or acct.currency != "IDR":
-        raise ValueError("The coupon account must be a liquid IDR account; nothing was saved")
     ticker, platform_id = after["ticker"], after["platform_id"]
+    scope.require_platform(db, platform_id)
+    acct = _coupon_account(db, after.get("account_id"))
+    if acct.type != "liquid" or acct.currency != "IDR":
+        raise ValueError(COUPON_ACCOUNT_REFUSED)
     holding = db.query(Holding).filter(Holding.ticker == ticker, Holding.platform_id == platform_id).one_or_none()
     if holding is None or holding.quantity <= 0:
         raise ValueError(f"{ticker} is no longer held; a closed bond takes no coupon. Nothing was saved")
@@ -582,7 +634,8 @@ def apply_add_coupon(db: Session, after: dict) -> dict:
         "amount": str(amount),
         "currency": "IDR",
         "category": COUPON_CATEGORY,
-        "merchant": f"Coupon {ticker}",
+        # D-21: members read the account's records, so a shared account's coupon never names the ticker
+        "merchant": COUPON_CATEGORY if _has_members(db, acct.id) else f"Coupon {ticker}",
         "is_transfer": False,
         "date": day.isoformat(),
     })
@@ -613,6 +666,7 @@ def apply_add_funded_sell(db: Session, after: dict) -> dict:
     the position (`close_position_if_flat`); the cash leg is kept. A coin fee is stored on
     top of the quantity sold, so the stored quantity is what really left. Does NOT commit.
     """
+    scope.require_platform(db, after["platform_id"])  # first: a foreign platform id writes nothing (D-07)
     _require_liquid_account(db, after["source_account_name"])
     fee_fields = _fee_fields("sell", after)  # refuses before any write
     ev_ccy = _funded_event_currency(db, after)
@@ -653,11 +707,57 @@ def _account_currency(value, label: str = "Account") -> str:
     return currency
 
 
+def _has_members(db: Session, acc_id: int) -> bool:
+    return db.execute(
+        text("SELECT 1 FROM account_members WHERE account_id = :a LIMIT 1"), {"a": acc_id}
+    ).first() is not None
+
+
 def _refuse_taken_account_name(db: Session, name: str, acc_id: int | None = None) -> None:
-    """A name another account holds -> ValueError (422), not the unique index's 500."""
-    taken = db.query(Account).filter(Account.name == name, Account.id != acc_id).first()
+    """A name the caller already sees on another account, ignoring case -> ValueError (422).
+
+    A rename also refuses a name the account's owner or any member sees on another account (D-11):
+    sharing must not give anyone two accounts with the same name. EXISTS, never a join.
+    """
+    lowered = name.lower()
+    taken = db.query(Account.id).filter(
+        func.lower(Account.name) == lowered, Account.id != acc_id, Account.id.in_(scope.visible_account_ids()),
+    ).first()
     if taken is not None:
         raise ValueError(f"An account named '{name}' already exists")
+    if acc_id is None:
+        return
+    clash = db.execute(
+        text(
+            "SELECT 1 FROM accounts a WHERE a.id <> :acc AND lower(a.name) = :n AND ("
+            " a.owner_user_id IN (SELECT owner_user_id FROM accounts WHERE id = :acc"
+            "   UNION SELECT user_id FROM account_members WHERE account_id = :acc)"
+            " OR EXISTS (SELECT 1 FROM account_members m WHERE m.account_id = a.id AND m.user_id IN"
+            "   (SELECT owner_user_id FROM accounts WHERE id = :acc"
+            "    UNION SELECT user_id FROM account_members WHERE account_id = :acc))"
+            ") LIMIT 1"
+        ),
+        {"acc": acc_id, "n": lowered},
+    ).first()
+    if clash is not None:
+        raise ValueError("That name would give someone two accounts with the same name. Choose another name")
+
+
+def edit_account_reason(acc: Account, after: dict) -> str:
+    """The owner-only refusal for an edit, naming what differs from the stored row (chat edits carry every field)."""
+    if after.get("name") is not None and after["name"] != acc.name:
+        return "Only the account's owner can rename it"
+    if (after.get("currency") or "").strip().upper() not in ("", acc.currency):
+        return "Only the account's owner can change its currency"
+    return "Only the account's owner can change it"
+
+
+def _require_deletable_account(db: Session, acc_id: int) -> Account:
+    """The account, once the caller owns it and it has no members (D-12)."""
+    acc = scope.require_owned_account(db, acc_id, "Only the account's owner can delete it")
+    if _has_members(db, acc_id):
+        raise ValueError("This account is shared with other people. Stop sharing it first")
+    return acc
 
 
 def apply_add_account(db: Session, after: dict) -> Account:
@@ -678,9 +778,8 @@ def apply_add_account(db: Session, after: dict) -> Account:
 
 def apply_edit_account(db: Session, acc_id: int, after: dict, before: dict | None) -> Account:
     """Partial-update an existing account. None fields in `after` are left unchanged."""
-    acc = db.get(Account, acc_id)
-    if acc is None:
-        raise ValueError(f"Account {acc_id} not found during confirm")
+    acc = scope.require_account(db, acc_id)
+    scope.require_owned_account(db, acc_id, edit_account_reason(acc, after))
     # Blank means "unchanged" on edit, not IDR (that default is for create only).
     new_currency = _account_currency(after["currency"]) if (after.get("currency") or "").strip() else None
     # Compare against the stored currency, not `before`: chat edits always carry the
@@ -689,10 +788,12 @@ def apply_edit_account(db: Session, acc_id: int, after: dict, before: dict | Non
         n = int(db.execute(text("SELECT COUNT(*) FROM transactions WHERE account_id = :id"), {"id": acc_id}).scalar() or 0)
         if n:
             raise ValueError(f"Account '{acc.name}' has {n} record(s); its currency can't change")
-    if after.get("name") is not None:
+    if after.get("name") is not None and after["name"] != acc.name:
         _refuse_taken_account_name(db, after["name"], acc_id)
         acc.name = after["name"]
     if after.get("type") is not None:
+        if after["type"] != "liquid" and _has_members(db, acc_id):
+            raise ValueError("A shared account has to stay a bank or cash account")
         acc.type = after["type"]
     if new_currency is not None:
         acc.currency = new_currency
@@ -721,21 +822,20 @@ def apply_delete_account(db: Session, acc_id: int, before: dict | None, reassign
     links lead to no cash and are cleared; either way the foreign key can't
     block the delete with a 500.
     """
+    src = _require_deletable_account(db, acc_id)
     reassigned_count = 0
     audit_after: dict | None = None
 
     if reassign_to is not None:
         if reassign_to == acc_id:
             raise ValueError("Can't reassign an account's records to itself")
-        dst = db.get(Account, reassign_to)
-        if dst is None:
-            raise ValueError(f"Reassign target account {reassign_to} not found")
-        src = db.get(Account, acc_id)
-        if src is not None and src.currency != dst.currency:
+        dst = scope.require_owned_account(db, reassign_to, "Records can only move into an account you own")
+        if src.currency != dst.currency:
             raise ValueError(f"Can't move {src.currency} records into {dst.currency} account '{dst.name}'")
         result = db.execute(
-            text("UPDATE transactions SET account_id = :reassign_to WHERE account_id = :acc_id"),
-            {"reassign_to": reassign_to, "acc_id": acc_id},
+            text("UPDATE transactions SET account_id = :reassign_to, updated_by_user_id = :uid "
+                 "WHERE account_id = :acc_id"),
+            {"reassign_to": reassign_to, "acc_id": acc_id, "uid": CURRENT_USER_ID.get()},
         )
         reassigned_count = result.rowcount
         audit_after = {"reassign_to": reassign_to, "reassigned_count": reassigned_count}
@@ -747,12 +847,93 @@ def apply_delete_account(db: Session, acc_id: int, before: dict | None, reassign
     if event_links:
         audit_after = {**(audit_after or {}), "event_links_moved_or_cleared": event_links}
 
-    acc = db.get(Account, acc_id)
-    if acc is not None:
-        db.delete(acc)
+    db.delete(src)
     db.add(AuditLog(entity="account", entity_id=acc_id, operation="delete",
                     before=before, after=audit_after))
     return reassigned_count
+
+
+SHARE_OWNER_ONLY = "Only the account's owner can change who it's shared with"
+
+
+def _member_audit(acc: Account, user_id: int, username: str) -> dict:
+    """Plain ints and strings only: AuditLog JSON-serializes `after` and a Decimal would break it."""
+    return {"account_id": int(acc.id), "account_name": str(acc.name), "user_id": int(user_id), "username": str(username)}
+
+
+def apply_add_member(db: Session, account_id: int, user_id: int) -> dict:
+    """Share a liquid account with one active user (D-08, D-09, D-11). Owner only; nothing is written on refusal."""
+    acc = scope.require_owned_account(db, account_id, SHARE_OWNER_ONLY)
+    if acc.type != "liquid":
+        raise ValueError("Only a bank or cash account can be shared")
+    user = db.execute(text("SELECT id, username FROM users WHERE id = :u AND is_active"), {"u": user_id}).first()
+    if user is None:
+        raise ValueError("That person can't be found")
+    if user.id == acc.owner_user_id:
+        raise ValueError("You already own this account")
+    if db.execute(text("SELECT 1 FROM account_members WHERE account_id = :a AND user_id = :u"),
+                  {"a": account_id, "u": user.id}).first() is not None:
+        raise ValueError(f"{user.username} already has access")
+    # The person must not end up with two accounts of one name; the message names neither side.
+    if db.execute(
+        text("SELECT 1 FROM accounts a WHERE a.id <> :acc AND lower(a.name) = lower(:n) AND ("
+             "a.owner_user_id = :u OR EXISTS (SELECT 1 FROM account_members m "
+             "WHERE m.account_id = a.id AND m.user_id = :u)) LIMIT 1"),
+        {"acc": account_id, "n": acc.name, "u": user.id},
+    ).first() is not None:
+        raise ValueError("Two accounts would end up with the same name. Rename one of them first")
+    db.execute(text("INSERT INTO account_members (account_id, user_id) VALUES (:a, :u)"),
+               {"a": account_id, "u": user.id})
+    after = _member_audit(acc, user.id, user.username)
+    db.add(AuditLog(entity="account_member", entity_id=account_id, operation="add", before=None, after=after))
+    return after
+
+
+def apply_remove_member(db: Session, account_id: int, user_id: int) -> dict:
+    """End one membership (D-08, D-12): the owner removes anyone, a member removes only themselves.
+    Records, adjustments and trade cash legs the member added stay; only the membership row goes.
+    A member with trades paid from the account can't leave until they delete them, because their
+    funding would become invisible to them (WR-03); unlinking the cash leg was rejected because it
+    changes balances."""
+    acc = scope.require_account(db, account_id)
+    caller = current_user_id()
+    if acc.owner_user_id != caller and user_id != caller:
+        raise ValueError(SHARE_OWNER_ONLY)
+    user = db.execute(text("SELECT id, username FROM users WHERE id = :u"), {"u": user_id}).first()
+    if user is None:
+        raise ValueError("That person can't be found")
+    if db.execute(text("SELECT 1 FROM account_members WHERE account_id = :a AND user_id = :u"),
+                  {"a": account_id, "u": user_id}).first() is None:
+        raise ValueError(f"{user.username} doesn't have access")
+    # A bond coupon paid into this account would have nowhere to land once the holder lost access.
+    if db.execute(
+        text("SELECT 1 FROM holdings h JOIN platforms p ON p.id = h.platform_id "
+             "WHERE p.owner_user_id = :u AND h.coupon_account_id = :a LIMIT 1"),
+        {"u": user_id, "a": account_id},
+    ).first() is not None:
+        if acc.owner_user_id == caller:
+            raise ValueError(f"{user.username} still pays a bond coupon into this account. "
+                             f"Ask {user.username} to change the coupon account first")
+        raise ValueError("One of your holdings pays its coupon into this account. Change the coupon account first")
+    # WR-03: the member's own trades funded from this account would turn invisible to them (_funding_visible).
+    trades = int(db.execute(
+        text("SELECT COUNT(*) FROM portfolio_events e JOIN platforms p ON p.id = e.platform_id "
+             "JOIN transactions t ON t.id = e.transaction_id "
+             "WHERE p.owner_user_id = :u AND t.account_id = :a"),
+        {"u": user_id, "a": account_id},
+    ).scalar() or 0)
+    if trades:
+        if acc.owner_user_id == caller:
+            raise ValueError(f"{user.username} has investment trades that were paid from this account. "
+                             f"Ask {user.username} to delete them first")
+        if trades == 1:
+            raise ValueError("One of your investment trades was paid from this account. Delete it first")
+        raise ValueError(f"{trades} of your investment trades were paid from this account. Delete them first")
+    db.execute(text("DELETE FROM account_members WHERE account_id = :a AND user_id = :u"),
+               {"a": account_id, "u": user_id})
+    after = _member_audit(acc, user.id, user.username)
+    db.add(AuditLog(entity="account_member", entity_id=account_id, operation="delete", before=None, after=after))
+    return after
 
 
 def apply_add_platform(db: Session, after: dict) -> Platform:
@@ -772,9 +953,7 @@ def apply_add_platform(db: Session, after: dict) -> Platform:
 
 def apply_edit_platform(db: Session, platform_id: int, after: dict, before: dict | None) -> Platform:
     """Partial-update an existing platform. None fields in `after` are left unchanged."""
-    plat = db.get(Platform, platform_id)
-    if plat is None:
-        raise ValueError(f"Platform {platform_id} not found during confirm")
+    plat = scope.require_platform(db, platform_id)
     # Blank means "unchanged". A platform's currency is a default for new tickers only:
     # it never touches holdings or events.
     new_currency = _account_currency(after["currency"], "Platform") if (after.get("currency") or "").strip() else None
@@ -808,8 +987,10 @@ def apply_delete_platform(db: Session, platform_id: int, before: dict | None, re
     """
     reassigned_count = 0
     audit_after: dict | None = None
+    scope.require_platform(db, platform_id)
 
     if reassign_to is not None:
+        scope.require_platform(db, reassign_to)  # a reassign can only land on the caller's own platform
         collision = db.execute(
             text(
                 "SELECT h1.ticker FROM holdings h1 "
@@ -839,9 +1020,7 @@ def apply_delete_platform(db: Session, platform_id: int, before: dict | None, re
         )
         audit_after = {"reassign_to": reassign_to, "reassigned_count": reassigned_count}
 
-    plat = db.get(Platform, platform_id)
-    if plat is not None:
-        db.delete(plat)
+    db.delete(db.get(Platform, platform_id))
     db.add(AuditLog(entity="platform", entity_id=platform_id, operation="delete",
                     before=before, after=audit_after))
     return reassigned_count
@@ -1017,8 +1196,12 @@ def close_position_if_flat(db: Session, ticker: str, platform_id: int) -> Closed
     ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
     if close_blocker(holding, events) is not None:
         return None
+    # D-16: the hand-run close script has no user; the record belongs to the platform's owner.
+    owner = db.scalar(select(Platform.owner_user_id).where(Platform.id == platform_id))
+    if owner is None:
+        raise ValueError("Platform not found")
     rec = ClosedPosition(
-        ticker=ticker, platform_id=platform_id,
+        ticker=ticker, platform_id=platform_id, owner_user_id=owner,
         realized_pnl=result["realized_pnl"],
         close_date=max(e.date for e in events if e.event_type == "sell"),
     )
@@ -1054,9 +1237,7 @@ def _closed_snapshot(rec: ClosedPosition) -> dict:
 
 def apply_edit_closed_position(db: Session, closed_id: int, after: dict, before: dict | None) -> ClosedPosition:
     """Correct a closed record's realized P&L and/or close date (ticker and platform are fixed). Audited, no commit."""
-    rec = db.get(ClosedPosition, closed_id)
-    if rec is None:
-        raise ValueError(f"closed position {closed_id} not found")
+    rec = scope.require_closed_position(db, closed_id)
     if after.get("realized_pnl") is not None:
         rec.realized_pnl = Decimal(str(after["realized_pnl"]))  # LOAD-BEARING: str() before Decimal()
     if after.get("close_date"):
@@ -1069,9 +1250,7 @@ def apply_edit_closed_position(db: Session, closed_id: int, after: dict, before:
 
 def apply_delete_closed_position(db: Session, closed_id: int, before: dict | None) -> None:
     """Delete a closed record; its realized P&L leaves the total. Cash transactions are untouched. Audited, no commit."""
-    rec = db.get(ClosedPosition, closed_id)
-    if rec is None:
-        raise ValueError(f"closed position {closed_id} not found")
+    rec = scope.require_closed_position(db, closed_id)
     db.delete(rec)
     db.add(AuditLog(entity="closed_position", entity_id=closed_id, operation="delete", before=before, after=None))
 
@@ -1100,8 +1279,7 @@ def apply_add_portfolio_event(db: Session, after: dict) -> PortfolioEvent:
     average-cost pool. An event that omits its own currency defaults to the
     holding's currency (or "IDR" if this is the position's first event).
     """
-    if db.get(Platform, after["platform_id"]) is None:
-        raise ValueError(f"platform {after['platform_id']} not found")
+    scope.require_platform(db, after["platform_id"])
 
     event_currency = _check_position_target(
         db, after["ticker"], after["platform_id"], after.get("currency"), _event_date(after)
@@ -1171,12 +1349,21 @@ def _portfolio_event_snapshot(ev: PortfolioEvent) -> dict:
     return snap
 
 
+FUNDING_REFUSED = "Pick one of your own platforms and an account you can use to pay for it"
+
+
+def _funding_visible(db: Session, ev: PortfolioEvent) -> bool:
+    """False when the event's cash leg sits in an account the caller can no longer see (the member left)."""
+    if ev.transaction_id is None:
+        return True
+    tx = db.get(Transaction, ev.transaction_id)
+    return tx is None or tx.account_id in set(db.scalars(scope.visible_account_ids()))
+
+
 def _load_editable_event(
     db: Session, event_id: int, allowed: tuple[str, ...] = _EDITABLE_EVENT_TYPES
 ) -> PortfolioEvent:
-    ev = db.get(PortfolioEvent, event_id)
-    if ev is None:
-        raise ValueError(f"portfolio event {event_id} not found")
+    ev = scope.require_portfolio_event(db, event_id)
     if ev.event_type not in allowed:
         raise ValueError(
             f"portfolio event {event_id} is a {ev.event_type}; only "
@@ -1204,6 +1391,8 @@ def apply_edit_portfolio_event(
     takes no cash_amount or fee, and its cash leg follows quantity x price.
     """
     ev = _load_editable_event(db, event_id)
+    if not _funding_visible(db, ev):
+        raise ValueError(FUNDING_REFUSED)
     old_ticker = ev.ticker
     new_ticker = after.get("ticker") or old_ticker
     was_negative = {t: _ledger_negative(db, t, ev.platform_id) for t in {old_ticker, new_ticker}}
@@ -1295,6 +1484,8 @@ def apply_delete_portfolio_event(db: Session, event_id: int, before: dict | None
     (ValueError -> 422).
     """
     ev = _load_editable_event(db, event_id, _DELETABLE_EVENT_TYPES)
+    if not _funding_visible(db, ev):
+        raise ValueError(FUNDING_REFUSED)
     ticker, platform_id, tx_id = ev.ticker, ev.platform_id, ev.transaction_id
     was_negative = _ledger_negative(db, ticker, platform_id)
     deleted_tx_id = None
@@ -1314,18 +1505,40 @@ def apply_delete_portfolio_event(db: Session, event_id: int, before: dict | None
 
 
 def apply_add_holding(db: Session, after: dict) -> Holding:
-    """D-03 direct override: insert a holding row directly (bypasses the ledger).
+    """D-03 direct override: insert a holding row directly.
 
-    The escape hatch for seeding a position without an event history. Still
-    audited (entity="holding") — no write path bypasses the audit helper (D-16).
-    Money via Decimal(str(...)). Does NOT commit.
+    The escape hatch for seeding a position without an event history. An IDR row
+    has no event. A non-IDR row (not cash, not a bond) also gets an opening buy
+    dated today and is recomputed, so avg_cost is IDR at today's rate; without a
+    rate it raises ValueError and the caller must roll back. Still audited
+    (entity="holding") — no write path bypasses the audit helper (D-16). Money
+    via Decimal(str(...)). Does NOT commit.
     """
+    if after.get("platform_id") is not None:
+        scope.require_platform(db, after["platform_id"])  # a foreign platform id reads like a missing one
+    currency = _account_currency(after.get("currency"), "Holding")
+    # Neither gets an opening lot below, so its dollar cost would be stored, and read, as rupiah.
+    if currency != "IDR" and after.get("asset_type") == "bond":
+        raise ValueError("monai only supports rupiah bonds")
+    if currency != "IDR" and after.get("asset_type") != "cash" and Decimal(str(after["quantity"])) == 0:
+        raise ValueError("Enter how much you hold. A dollar holding can't start at 0")
+    # An empty row with no events holds nothing: replace it, so a wrong entry can be typed again.
+    # Locked, so a concurrent buy cannot fill it between the check and the delete.
+    leftover = db.query(Holding).filter(
+        Holding.ticker == after["ticker"], Holding.platform_id == after.get("platform_id"), Holding.quantity == 0,
+    ).with_for_update().one_or_none()
+    if leftover is not None and holding_delete_refusal(db, leftover) is None:
+        apply_delete_holding(db, leftover.id, {
+            "id": leftover.id, "ticker": leftover.ticker, "quantity": str(leftover.quantity),
+            "avg_cost": str(leftover.avg_cost), "currency": leftover.currency,
+        })
+        db.flush()  # autoflush is off: the unique key would refuse the insert below
     holding = Holding(
         ticker=after["ticker"],
         quantity=Decimal(str(after["quantity"])),
         avg_cost=Decimal(str(after["avg_cost"])),
         purchase_date=date.fromisoformat(after["purchase_date"]) if after.get("purchase_date") else None,
-        currency=after.get("currency", "IDR"),
+        currency=currency,
         asset_type=after.get("asset_type"),
         platform_id=after.get("platform_id"),
         coingecko_id=after.get("coingecko_id"),
@@ -1335,15 +1548,22 @@ def apply_add_holding(db: Session, after: dict) -> Holding:
     if after.get("bond") is not None:
         _set_bond_terms(db, holding, after["bond"])
     db.add(AuditLog(entity="holding", entity_id=holding.id, operation="add",
-                    before=None, after=after))
+                    before=None, after={**after, "currency": currency}))
+    # The typed cost is in `currency`; holdings keep IDR, so it has to go through the ledger.
+    if currency != "IDR" and holding.asset_type != "cash":
+        _check_position_target(db, holding.ticker, holding.platform_id, currency, fx._jakarta_today())
+        db.flush()
+        if recompute_holding_from_events(db, holding.ticker, holding.platform_id)["quantity"] is None:
+            raise ValueError("monai has no dollar exchange rate right now, so it can't work out "
+                             "the cost in rupiah. Try again later")
     return holding
 
 
 def apply_edit_holding(db: Session, holding_id: int, after: dict, before: dict | None) -> Holding:
     """D-03 direct override: partial-update a holding. None fields left unchanged."""
-    holding = db.get(Holding, holding_id)
-    if holding is None:
-        raise ValueError(f"Holding {holding_id} not found")
+    holding = scope.require_holding(db, holding_id)
+    if after.get("platform_id") is not None:
+        scope.require_platform(db, after["platform_id"])  # a move needs the caller's own platform (D-04)
     # WRITE-01: an identity change on an event-backed holding would orphan its
     # ledger and let a follow-up delete slip past holding_delete_refusal.
     if (after.get("ticker") not in (None, holding.ticker)
@@ -1352,6 +1572,24 @@ def apply_edit_holding(db: Session, holding_id: int, after: dict, before: dict |
             raise ValueError(
                 f"Holding {holding.ticker} has ledger events; its ticker and "
                 "platform can't be changed. Record a sell to close it instead."
+            )
+    # The stored cost is rupiah, so a cost typed with a new currency would be saved as the wrong money.
+    if after.get("currency") is not None and _account_currency(after["currency"], "Holding") != holding.currency:
+        raise ValueError(f"{holding.ticker}'s currency can't be changed. Delete the holding and add it again")
+    if holding.currency != "IDR":
+        kind = after.get("asset_type")
+        if kind not in (None, holding.asset_type) and {kind, holding.asset_type} & {"cash", "bond"}:
+            raise ValueError("A dollar holding can't be changed to or from cash or a bond")
+        # Its numbers come from its buys: the next recompute would undo a direct edit.
+        # float: the dialog sends back what JSON gave it.
+        if holding.asset_type != "cash" and any(
+            after.get(f) is not None and float(after[f]) != float(getattr(holding, f))
+            for f in ("quantity", "avg_cost")
+        ):
+            raise ValueError(
+                f"{holding.ticker} is a dollar holding, so its quantity and cost come from its buys. "
+                "Open its platform, then Buy & Sell, and correct the buy there. "
+                "If it has no buys, add the holding again"
             )
     if after.get("ticker") is not None:
         holding.ticker = after["ticker"]
@@ -1392,16 +1630,15 @@ def holding_delete_refusal(db: Session, holding: Holding) -> str | None:
 
 
 def apply_delete_holding(db: Session, holding_id: int, before: dict | None) -> None:
-    """D-03 direct override: delete a holding by id (no-op if gone) and audit it.
+    """D-03 direct override: delete a holding by id and audit it (a missing or foreign id raises NotFound).
 
     Raises ValueError when the position still has ledger events (WRITE-01).
     """
-    holding = db.get(Holding, holding_id)
-    if holding is not None:
-        refusal = holding_delete_refusal(db, holding)
-        if refusal is not None:
-            raise ValueError(refusal)
-        db.delete(holding)
+    holding = scope.require_holding(db, holding_id)
+    refusal = holding_delete_refusal(db, holding)
+    if refusal is not None:
+        raise ValueError(refusal)
+    db.delete(holding)
     db.add(AuditLog(entity="holding", entity_id=holding_id, operation="delete",
                     before=before, after=None))
 
@@ -1419,6 +1656,8 @@ def apply_set_price(db: Session, ticker: str, price, source: str = "manual") -> 
         price=Decimal(str(price)),  # LOAD-BEARING: str() before Decimal() avoids float artifacts
         currency="IDR",
         source=source,
+        # Only a manual price is a user's (Phase 47 D-09); a fetched price is global and stays NULL.
+        owner_user_id=current_user_id() if source == "manual" else None,
     )
     db.add(row)
     db.flush()  # LOAD-BEARING: populates row.id before the AuditLog row below
@@ -1609,8 +1848,9 @@ def apply_delete_category(db: Session, cat_id: int, before: dict | None, reassig
             raise ValueError(f"Reassign target category {reassign_to} not found")
 
         result = db.execute(
-            text("UPDATE transactions SET category_id = :reassign_to WHERE category_id = :cat_id"),
-            {"reassign_to": reassign_to, "cat_id": cat_id},
+            text("UPDATE transactions SET category_id = :reassign_to, updated_by_user_id = :uid "
+                 "WHERE category_id = :cat_id"),
+            {"reassign_to": reassign_to, "cat_id": cat_id, "uid": CURRENT_USER_ID.get()},
         )
         reassigned_count = result.rowcount
         audit_after = {"reassign_to": reassign_to, "reassigned_count": reassigned_count}
@@ -1627,7 +1867,9 @@ def apply_rename_category(db: Session, old_name: str, new_name: str) -> int:
     system rows reject rename. Returns the count of transactions currently
     attached via category_id — INFORMATIONAL only, this touches ZERO
     transaction rows (they follow the rename via the FK, and their legacy
-    `transactions.category` string is never touched)."""
+    `transactions.category` string is never touched). A non-admin is refused here
+    because a proposal may be confirmed by someone other than its proposer."""
+    scope.require_admin("Only the admin can rename categories")
     matches = db.execute(
         text("SELECT id, parent_id, is_system FROM categories WHERE name = :name"), {"name": old_name}
     ).fetchall()
@@ -1661,7 +1903,9 @@ def apply_merge_category(db: Session, from_name: str, into_name: str) -> int:
     source with child categories is rejected (merge subcategories first —
     keeps the depth-cap invariant simple). Moves transactions.category_id
     via one bound-parameter UPDATE, deletes the source row, and writes one
-    AuditLog row. Returns the moved transaction count."""
+    AuditLog row. Returns the moved transaction count. A non-admin is refused here
+    because a proposal may be confirmed by someone other than its proposer."""
+    scope.require_admin("Only the admin can merge categories")
     from_matches = db.execute(
         text("SELECT id, is_system FROM categories WHERE name = :name"), {"name": from_name}
     ).fetchall()
@@ -1689,8 +1933,9 @@ def apply_merge_category(db: Session, from_name: str, into_name: str) -> int:
         raise ValueError(f"Category {from_name!r} has subcategories — merge them first")
 
     result = db.execute(
-        text("UPDATE transactions SET category_id = :into WHERE category_id = :from_id"),
-        {"into": into_id, "from_id": from_id},
+        text("UPDATE transactions SET category_id = :into, updated_by_user_id = :uid "
+             "WHERE category_id = :from_id"),
+        {"into": into_id, "from_id": from_id, "uid": CURRENT_USER_ID.get()},
     )
     moved = result.rowcount
     db.execute(text("DELETE FROM categories WHERE id = :id"), {"id": from_id})

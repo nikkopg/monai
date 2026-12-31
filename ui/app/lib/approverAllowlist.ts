@@ -10,6 +10,8 @@
  * token path must never gain approver scope).
  */
 
+import { sessionFromCookieHeader } from "./session";
+
 // Case-insensitive hex without the regex `i` flag, so the literal "proposals"
 // segment stays case-sensitive.
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -121,7 +123,9 @@ const fromInbox = (incoming: Headers) => incoming.get("x-monai-surface") === "in
  * client-supplied approver header is deleted BEFORE the server's key is set, and
  * the key is attached only when it is non-empty, the Inbox sent the request,
  * the request is a local same-origin one, and it is allowlisted. The incoming
- * Authorization header (the UI Basic password) is dropped, never forwarded.
+ * Authorization header is dropped, never forwarded. Session (Phase 46): any
+ * client-sent X-Monai-Session or X-Monai-User and the raw Cookie header are
+ * deleted, then X-Monai-Session is set from a well-shaped monai_session cookie.
  */
 export function buildForwardHeaders(
   incoming: Headers,
@@ -132,13 +136,19 @@ export function buildForwardHeaders(
   search: string
 ): Headers {
   const headers = new Headers(incoming);
+  const token = sessionFromCookieHeader(incoming.get("cookie"));
+  // Only the cookie identifies the browser; client copies never reach the backend.
+  headers.delete("X-Monai-Session");
+  headers.delete("X-Monai-User");
+  headers.delete("cookie");
+  if (token) headers.set("X-Monai-Session", token);
   headers.set("MONAI_API_KEY", apiKey);
   // The backend sees its own host, not the Next.js host.
   headers.delete("host");
   // Node's fetch (undici) throws on an Expect header, which curl adds to bodies
   // over 1 MB; the proxy already holds the whole body, so drop it (else a 502).
   headers.delete("expect");
-  // The browser's Basic credential is the UI password; it must never reach the backend.
+  // A browser Authorization header is never forwarded.
   headers.delete("authorization");
   // A client-supplied approver header is never forwarded (D-03, T-33-01).
   headers.delete("MONAI_APPROVER_KEY");

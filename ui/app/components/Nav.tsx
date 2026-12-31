@@ -11,6 +11,7 @@ import {
   navInboxLabel,
   parsePendingCount,
 } from "../lib/inbox";
+import { readSetup, type Setup } from "../lib/setup";
 
 const SIDEBAR_COLLAPSED_KEY = "monai.sidebarCollapsed";
 // The server layout reads this cookie so the first render already has the
@@ -32,6 +33,9 @@ function writeSidebarCookie(collapsed: boolean) {
 //
 // At 560px and below CSS hides the sidebar and shows the floating pill dock
 // (261115-s37): 5 icon links plus a More menu that holds Settings.
+//
+// Phase 46: the signed-in name (one GET /api/auth/me on mount) and Sign out,
+// a plain form POST to /auth/logout so it works with JavaScript off.
 // ---------------------------------------------------------------------------
 
 const NAV_LINKS = [
@@ -43,7 +47,10 @@ const NAV_LINKS = [
   { href: "/settings", label: "Settings", icon: "settings" },
 ] as const;
 
-type IconName = (typeof NAV_LINKS)[number]["icon"] | "more";
+// Shown while setup is unfinished. Not in NAV_LINKS: the dock builds its five icons from that list.
+const FINISH_SETUP = { href: "/welcome", label: "Finish setup", icon: "flag" } as const;
+
+type IconName = (typeof NAV_LINKS)[number]["icon"] | "flag" | "more" | "signout";
 
 // Inline stroke icons — geometry lifted from the mockup's icon() paths.
 function Icon({ name }: { name: IconName }) {
@@ -99,12 +106,26 @@ function Icon({ name }: { name: IconName }) {
           <path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4.6 15H4.5a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 11 4.6V4.5a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-1.1 2.7z" />
         </svg>
       );
+    case "flag":
+      return (
+        <svg {...common}>
+          <path d="M5 21V4h13l-3 4 3 4H5" />
+        </svg>
+      );
     case "more":
       return (
         <svg {...common}>
           <circle cx="5" cy="12" r="1.4" />
           <circle cx="12" cy="12" r="1.4" />
           <circle cx="19" cy="12" r="1.4" />
+        </svg>
+      );
+    case "signout":
+      return (
+        <svg {...common}>
+          <path d="M10 4H5v16h5" />
+          <path d="M14 8l4 4-4 4" />
+          <path d="M18 12H9" />
         </svg>
       );
   }
@@ -158,6 +179,18 @@ function dockItemStyle(active: boolean): React.CSSProperties {
   };
 }
 
+const dockMenuRow: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  minHeight: 44,
+  padding: "10px 12px",
+  borderRadius: tokens.radius.sm,
+  color: tokens.color.ink,
+  fontSize: 14,
+  textDecoration: "none",
+};
+
 // Floating pill dock for phones (261115-s37). The More menu copies RowMenu's
 // behaviour (focus first item, outside mousedown, capture-phase Escape, Tab
 // closes) but opens upward, has an icon trigger and holds a Link.
@@ -166,11 +199,15 @@ function PhoneDock({
   isActive,
   inboxLabel,
   badge,
+  name,
+  setupOpen,
 }: {
   pathname: string;
   isActive: (href: string) => boolean;
   inboxLabel: string;
   badge: string | null;
+  name: string;
+  setupOpen: boolean;
 }) {
   const uid = useId();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -301,32 +338,65 @@ function PhoneDock({
               boxShadow: "0 8px 24px rgba(35,32,27,.15)",
             }}
             onKeyDown={(e) => {
-              if (e.key === "Tab") setMoreOpen(false);
+              if (e.key === "Tab") {
+                setMoreOpen(false);
+                return;
+              }
+              if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+              e.preventDefault();
+              const els = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+              const i = els.indexOf(document.activeElement as HTMLElement);
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              els[(i + step + els.length) % els.length]?.focus();
             }}
           >
+            {name && (
+              <div
+                role="none"
+                style={{
+                  padding: "6px 12px 8px",
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                  color: tokens.color.muted3,
+                  overflowWrap: "anywhere",
+                  display: "-webkit-box",
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: "vertical",
+                  overflow: "hidden",
+                }}
+              >
+                Signed in as {name}
+              </div>
+            )}
+            {setupOpen && (
+              <Link href={FINISH_SETUP.href} role="menuitem" tabIndex={-1} className="dock-menu-item" style={dockMenuRow}>
+                <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
+                  <Icon name={FINISH_SETUP.icon} />
+                </span>
+                {FINISH_SETUP.label}
+              </Link>
+            )}
             <Link
               href={settings.href}
               role="menuitem"
               tabIndex={-1}
               className="dock-menu-item"
               aria-current={isActive(settings.href) ? "page" : undefined}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                minHeight: 44,
-                padding: "10px 12px",
-                borderRadius: tokens.radius.sm,
-                color: tokens.color.ink,
-                fontSize: 14,
-                textDecoration: "none",
-              }}
+              style={dockMenuRow}
             >
               <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
                 <Icon name={settings.icon} />
               </span>
               {settings.label}
             </Link>
+            <form method="post" action="/auth/logout" role="none" style={{ margin: 0 }}>
+              <button type="submit" role="menuitem" tabIndex={-1} className="dock-menu-item" style={dockMenuRow}>
+                <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
+                  <Icon name="signout" />
+                </span>
+                Sign out
+              </button>
+            </form>
           </div>
         )}
       </span>
@@ -341,6 +411,27 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
   // Pending Inbox count: null until the first valid count arrives.
   const [pending, setPending] = useState<number | null>(null);
   const [inboxOffline, setInboxOffline] = useState(false);
+  // Display name, else username; "" while loading or when /me fails.
+  const [name, setName] = useState("");
+  // Null until /me answers, and when it gives no setup state: no entry then (D-07).
+  const [setup, setSetup] = useState<Setup | null>(null);
+  const setupOpen = !!setup && !setup.done;
+
+  useEffect(() => {
+    let live = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const n = typeof d?.display_name === "string" && d.display_name ? d.display_name : d?.username;
+        if (!live) return;
+        setName(typeof n === "string" ? n : "");
+        setSetup(readSetup(d));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const poll = useVisiblePoll<number>({
     url: "/api/proposals/counts",
@@ -367,6 +458,16 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
       window.removeEventListener("monai:inbox-offline", onOff);
       window.removeEventListener("monai:inbox-online", onOn);
     };
+  }, []);
+
+  // Finishing or putting off setup says so through a window event (lib/setup.ts).
+  useEffect(() => {
+    const onSetup = (e: Event) => {
+      const next = readSetup({ setup: (e as CustomEvent).detail });
+      if (next) setSetup(next);
+    };
+    window.addEventListener("monai:setup", onSetup);
+    return () => window.removeEventListener("monai:setup", onSetup);
   }, []);
 
   // One-time move from localStorage: a browser that saved its choice before the
@@ -466,7 +567,7 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
       )}
 
       <nav style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        {NAV_LINKS.map(({ href, label, icon }) => {
+        {[...NAV_LINKS, ...(setupOpen ? [FINISH_SETUP] : [])].map(({ href, label, icon }) => {
           const active = isActive(href);
           const itemStyle: React.CSSProperties = {
             display: "flex",
@@ -533,11 +634,74 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
         })}
       </nav>
 
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 10 }}>
+      <form
+        method="post"
+        action="/auth/logout"
+        style={{ margin: 0, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: collapsed ? 0 : "0 10px" }}
+      >
+        {collapsed ? (
+          <button
+            type="submit"
+            aria-label="Sign out"
+            title="Sign out"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 44,
+              height: 44,
+              padding: 0,
+              border: "none",
+              borderRadius: tokens.radius.md,
+              background: "transparent",
+              color: tokens.color.muted3,
+            }}
+          >
+            <span aria-hidden style={{ display: "inline-flex", width: 20, height: 20 }}>
+              <Icon name="signout" />
+            </span>
+          </button>
+        ) : (
+          <>
+            <span
+              className="nav-identity-name"
+              title={name || undefined}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 1.45,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {name}
+            </span>
+            <button
+              type="submit"
+              className="nav-signout tap44"
+              style={{
+                padding: 0,
+                border: "none",
+                background: "transparent",
+                fontSize: 12,
+                fontWeight: 400,
+                lineHeight: 1.45,
+                color: tokens.color.muted3,
+              }}
+            >
+              Sign out
+            </button>
+          </>
+        )}
+      </form>
       {!collapsed && (
         <div
           className="footer-card"
           style={{
-            marginTop: "auto",
             padding: 14,
             background: tokens.color.footerCard,
             border: `1px solid ${tokens.color.border2}`,
@@ -558,12 +722,15 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
           </div>
         </div>
       )}
+      </div>
     </aside>
     <PhoneDock
       pathname={pathname}
       isActive={isActive}
       inboxLabel={navInboxLabel(pending, offline)}
       badge={badgeText(pending, offline)}
+      name={name}
+      setupOpen={setupOpen}
     />
     </>
   );

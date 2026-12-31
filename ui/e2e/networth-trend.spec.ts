@@ -271,7 +271,7 @@ function netWorthFixture() {
 
 type HistoryFn = (
   months: string
-) => { status: number; rows: NwRow[]; liquid_drift_estimate?: number };
+) => { status: number; rows: NwRow[]; liquid_drift_estimate?: number; notes?: string[] };
 
 function defaultHistory(months: string): { status: number; rows: NwRow[] } {
   if (months === "12") return { status: 200, rows: today1Y() };
@@ -303,12 +303,13 @@ async function mockPage(page: Page, history: HistoryFn = defaultHistory) {
     const url = new URL(route.request().url());
     const months = url.searchParams.get("months") ?? "";
     requestedMonths.push(months);
-    const { status, rows, liquid_drift_estimate } = history(months);
+    const { status, rows, liquid_drift_estimate, notes } = history(months);
     if (status === 200) {
       const body: Record<string, unknown> = { rows, honest_months: [], gap_summary: {} };
       // Only present when the fixture opts in, so Phase 23 tests keep
       // receiving exactly today's envelope (no liquid_drift_estimate key).
       if (liquid_drift_estimate !== undefined) body.liquid_drift_estimate = liquid_drift_estimate;
+      if (notes !== undefined) body.notes = notes;
       await route.fulfill({
         status,
         contentType: "application/json",
@@ -622,5 +623,39 @@ test.describe("net worth trend card", () => {
     await page.setViewportSize({ width: 375, height: 812 });
     await expect(region.locator(".recharts-reference-line")).toHaveCount(1);
     await expect(region.locator(".recharts-label")).toBeHidden();
+  });
+
+  // Phase 49 (SHARE-05): why an account left the trend, one line per note under the chart.
+  const NOTE = "Household Bills is no longer shared with you (since 14 Mar 1995), so it's left out of every month.";
+  const withNotes = (notes?: string[]) => (m: string) => ({ ...defaultHistory(m), notes });
+
+  test("a note about an unshared account shows under the chart in every range, as a plain list", async ({ page }) => {
+    await mockPage(page, withNotes([NOTE, "Joint Savings is no longer shared with you (since 2 Apr 1995), so it's left out of every month."]));
+    await page.goto("/overview");
+    const region = page.getByRole("region", { name: "Net worth trend", exact: true });
+    const items = region.getByRole("listitem");
+    await expect(items).toHaveCount(2);
+    await expect(items.first()).toHaveText(NOTE);
+    await expect(region.getByRole("list")).toHaveCSS("list-style-type", "none");
+    await expect(region.getByRole("list")).toHaveCSS("padding-left", "0px");
+    await region.getByRole("button", { name: "3Y", exact: true }).click();
+    await expect(items.first()).toHaveText(NOTE);
+    await region.getByRole("button", { name: "Split", exact: true }).click();
+    await expect(items).toHaveCount(2);
+  });
+
+  test("no notes renders no list; neither does a load error", async ({ page }) => {
+    await mockPage(page, withNotes([]));
+    await page.goto("/overview");
+    const region = page.getByRole("region", { name: "Net worth trend", exact: true });
+    await expect(region.locator("g.recharts-line")).toHaveCount(1);
+    await expect(region.getByRole("list")).toHaveCount(0);
+
+    const bad = await page.context().newPage();
+    await mockPage(bad, () => ({ status: 500, rows: [], notes: [NOTE] }));
+    await bad.goto("/overview");
+    const badRegion = bad.getByRole("region", { name: "Net worth trend", exact: true });
+    await expect(badRegion).toContainText("Couldn't");
+    await expect(badRegion.getByRole("listitem")).toHaveCount(0);
   });
 });

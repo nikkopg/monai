@@ -102,7 +102,7 @@ export function clearProposalToken(id: string): void {
 export async function confirmProposal(
   id: string,
   token: string | null
-): Promise<{ ok: true } | { ok: false; text: string }> {
+): Promise<{ ok: true } | { ok: false; text: string; decidedBy?: string; status?: string }> {
   try {
     const r = await fetch(`/api/proposals/${id}/confirm`, {
       method: "POST",
@@ -112,7 +112,10 @@ export async function confirmProposal(
     if (r.ok) return { ok: true };
     const d = await r.json().catch(() => ({}));
     if (r.status === 410) return { ok: false, text: "Expired. Ask again to redo this" };
-    return { ok: false, text: d.detail || `Error ${r.status}` };
+    const text = d.detail || `Error ${r.status}`;
+    // A 409 that names the person who decided first (D-08).
+    if (r.status === 409 && typeof d.decided_by === "string") return { ok: false, text, decidedBy: d.decided_by, status: d.status };
+    return { ok: false, text };
   } catch (e: unknown) {
     return { ok: false, text: e instanceof Error ? e.message : "Network error" };
   }
@@ -152,6 +155,8 @@ export default function ProposalCard({
     onBusy?.(b);
   };
   const [error, setError] = useState<string | null>(null);
+  // A lost race (409 naming the winner) is a status, not an error.
+  const [decided, setDecided] = useState<{ status: string; by: string } | null>(null);
   const [now, setNow] = useState(new Date());
   // undefined = storage not read yet (it is only read in an effect, never
   // during render); null = read and absent.
@@ -247,6 +252,8 @@ export default function ProposalCard({
         setStatus("applied");
         clearProposalToken(proposal.id);
         onApplied();
+      } else if (r.decidedBy) {
+        setDecided({ status: r.status ?? "", by: r.decidedBy });
       } else {
         setError(r.text);
       }
@@ -268,7 +275,8 @@ export default function ProposalCard({
         onRejected();
       } else {
         const d = await r.json().catch(() => ({}));
-        setError(d.detail || `Error ${r.status}`);
+        if (r.status === 409 && typeof d.decided_by === "string") setDecided({ status: d.status ?? "", by: d.decided_by });
+        else setError(d.detail || `Error ${r.status}`);
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Network error");
@@ -387,7 +395,13 @@ export default function ProposalCard({
         </>
       )}
 
-      {pending && !readOnly && tokenChecked && !expired && (
+      {decided && (
+        <div role="status" style={{ color: tokens.color.muted3, fontSize: "var(--fs-body, 14px)", marginTop: 8, overflowWrap: "anywhere" }}>
+          Already {decided.status === "rejected" ? "rejected" : "approved"} by {decided.by}
+        </div>
+      )}
+
+      {pending && !readOnly && tokenChecked && !expired && !decided && (
         <div
           style={{ display: "flex", gap: 10, marginTop: 16, alignItems: "center" }}
         >

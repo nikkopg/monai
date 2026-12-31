@@ -75,7 +75,7 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from backend import fx
+from backend import fx, scope
 from backend.db import SessionLocal
 
 # All money/quantity arithmetic below uses Decimal, never float -- matching
@@ -120,7 +120,7 @@ _SYNTHETIC_EVENT_IDS_SQL = (
 
 _EVENTS_SQL = (
     "SELECT id, date, ticker, event_type, quantity, price, platform_id, currency "
-    "FROM portfolio_events ORDER BY date, id"
+    "FROM portfolio_events WHERE platform_id IN " + scope.OWNED_PLATFORM_IDS + " ORDER BY date, id"
 )
 
 
@@ -250,7 +250,7 @@ def reconstructed_investment_by_month(months: int = 72, *, db: Session | None = 
             {"month": r[0], "end_excl": r[1]}
             for r in conn.execute(text(_MONTH_SQL), {"months": months}).fetchall()
         ]
-        events = conn.execute(text(_EVENTS_SQL)).fetchall()
+        events = conn.execute(text(_EVENTS_SQL), scope.uid_params()).fetchall()
         synthetic_ids = _synthetic_event_ids(conn)
 
         results: list[dict] = []
@@ -278,7 +278,7 @@ def reconstructed_investment_by_month(months: int = 72, *, db: Session | None = 
             db.close()
 
 
-_SNAPSHOT_FLOOR_SQL = "SELECT MIN(snapshot_date) FROM portfolio_value_history"
+_SNAPSHOT_FLOOR_SQL = "SELECT MIN(snapshot_date) FROM portfolio_value_history WHERE owner_user_id = :uid"
 
 # Copied byte-identical from backend/reconstruction.py's `_SOURCE` -- this
 # module's static import scan forbids importing that module, so the shared
@@ -295,7 +295,7 @@ _DEPOSITS_LABEL = "Investements"
 # sibling. Source and label are bound parameters, never interpolated.
 _DEPOSITS_SQL = (
     "SELECT COALESCE(SUM(amount), 0) FROM net_worth_corrections "
-    "WHERE source = :source AND orig_account = :label AND date < :end_excl"
+    "WHERE source = :source AND orig_account = :label AND owner_user_id = :uid AND date < :end_excl"
 )
 
 # WR-02: the deposits regime only exists when the dropped account left ANY
@@ -304,7 +304,7 @@ _DEPOSITS_SQL = (
 # through to the replay path and gap as before 23.1.
 _DEPOSITS_HISTORY_SQL = (
     "SELECT EXISTS (SELECT 1 FROM net_worth_corrections "
-    "WHERE source = :source AND orig_account = :label)"
+    "WHERE source = :source AND orig_account = :label AND owner_user_id = :uid)"
 )
 
 # Copied byte-identical from backend/reconstruction.py's
@@ -312,7 +312,7 @@ _DEPOSITS_HISTORY_SQL = (
 # above.
 _LEDGER_FLOOR_SQL = (
     "SELECT MIN(t.date)::date FROM transactions t "
-    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid'"
+    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 # Newest first: the month uses its latest COMPLETE snapshot day, so one partial
@@ -320,7 +320,7 @@ _LEDGER_FLOOR_SQL = (
 # entered) no longer gaps the whole month.
 _SNAPSHOT_DAYS_SQL = (
     "SELECT DISTINCT snapshot_date FROM portfolio_value_history "
-    "WHERE snapshot_date >= :start AND snapshot_date < :end_excl "
+    "WHERE snapshot_date >= :start AND snapshot_date < :end_excl AND owner_user_id = :uid "
     "ORDER BY snapshot_date DESC"
 )
 
@@ -332,7 +332,7 @@ _SNAPSHOT_DAYS_SQL = (
 # would slip through, which is exactly why the set is not narrowed.
 _SNAPSHOT_ROWS_SQL = (
     "SELECT ticker, platform_id, market_value FROM portfolio_value_history "
-    "WHERE snapshot_date = :snapshot_date AND currency = 'IDR'"
+    "WHERE snapshot_date = :snapshot_date AND currency = 'IDR' AND owner_user_id = :uid"
 )
 
 # `holdings` carries no temporal column (verified: its columns are id,
@@ -341,13 +341,13 @@ _SNAPSHOT_ROWS_SQL = (
 # as-of-now for every bucket including past ones. A position both omitted
 # from an old snapshot and since sold would understate that past month --
 # accepted under D-02 (22-CONTEXT.md).
-_HOLDINGS_PRESENCE_SQL = "SELECT ticker, platform_id FROM holdings"
+_HOLDINGS_PRESENCE_SQL = "SELECT ticker, platform_id FROM holdings WHERE platform_id IN " + scope.OWNED_PLATFORM_IDS
 
 
 def _snapshot_positions(conn, snapshot_date: date) -> dict[str, Decimal]:
     """Real `portfolio_value_history` market_value keyed by position,
     reused VERBATIM -- no re-derivation, no rounding, no conversion (D-03)."""
-    rows = conn.execute(text(_SNAPSHOT_ROWS_SQL), {"snapshot_date": snapshot_date}).fetchall()
+    rows = conn.execute(text(_SNAPSHOT_ROWS_SQL), scope.uid_params({"snapshot_date": snapshot_date})).fetchall()
     return {_position_key(row[0], row[1]): row[2] for row in rows}
 
 
@@ -458,16 +458,16 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
     try:
         conn = db.connection()
         raw_rows = reconstructed_investment_by_month(months=months, db=db)
-        snapshot_floor = conn.execute(text(_SNAPSHOT_FLOOR_SQL)).scalar()
-        ledger_floor = conn.execute(text(_LEDGER_FLOOR_SQL)).scalar()
+        snapshot_floor = conn.execute(text(_SNAPSHOT_FLOOR_SQL), scope.uid_params()).scalar()
+        ledger_floor = conn.execute(text(_LEDGER_FLOOR_SQL), scope.uid_params()).scalar()
         has_deposits_history = conn.execute(
-            text(_DEPOSITS_HISTORY_SQL), {"source": _SOURCE, "label": _DEPOSITS_LABEL}
+            text(_DEPOSITS_HISTORY_SQL), scope.uid_params({"source": _SOURCE, "label": _DEPOSITS_LABEL})
         ).scalar()
-        events = conn.execute(text(_EVENTS_SQL)).fetchall()
+        events = conn.execute(text(_EVENTS_SQL), scope.uid_params()).fetchall()
         synthetic_ids = _synthetic_event_ids(conn)
         holdings_presence_keys = {
             _position_key(row[0], row[1])
-            for row in conn.execute(text(_HOLDINGS_PRESENCE_SQL)).fetchall()
+            for row in conn.execute(text(_HOLDINGS_PRESENCE_SQL), scope.uid_params()).fetchall()
         }
 
         rows: list[dict] = []
@@ -498,7 +498,7 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                     str(
                         conn.execute(
                             text(_DEPOSITS_SQL),
-                            {"source": _SOURCE, "label": _DEPOSITS_LABEL, "end_excl": end_excl},
+                            scope.uid_params({"source": _SOURCE, "label": _DEPOSITS_LABEL, "end_excl": end_excl}),
                         ).scalar()
                     )
                 )
@@ -526,7 +526,7 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
             if in_snapshot_regime:
                 days = conn.execute(
                     text(_SNAPSHOT_DAYS_SQL),
-                    {"start": month_start, "end_excl": end_excl},
+                    scope.uid_params({"start": month_start, "end_excl": end_excl}),
                 ).scalars().all()
                 # Walk back from the latest day to the first one whose snapshot
                 # covers every held position; none complete leaves the latest

@@ -488,6 +488,43 @@ test.describe("action mapping", () => {
     });
     expect(mapActionResponse(410, "gone")).toEqual({ kind: "phase", phase: "expired" });
   });
+  test("409 body names the decider; the old regex stays the fallback", () => {
+    const won = (status: string, by?: string) => ({ detail: `Already ${status} by ${by}`, status, decided_by: by });
+    expect(mapActionResponse(409, "Already approved by sam", won("confirmed", "sam"))).toEqual({
+      kind: "phase",
+      phase: "approvedElsewhere",
+      decidedBy: "sam",
+    });
+    expect(mapActionResponse(409, "Already rejected by sam", won("rejected", "sam"))).toEqual({
+      kind: "phase",
+      phase: "rejectedElsewhere",
+      decidedBy: "sam",
+    });
+    // superseded and expired never carry a name
+    expect(mapActionResponse(409, "Proposal already superseded", { status: "superseded" })).toEqual({
+      kind: "phase",
+      phase: "superseded",
+    });
+    expect(mapActionResponse(409, "Proposal already expired", { status: "expired" })).toEqual({
+      kind: "phase",
+      phase: "expired",
+    });
+    // a decided body with no name is the old "elsewhere" wording
+    expect(mapActionResponse(409, "Proposal already confirmed", { status: "confirmed" })).toEqual({
+      kind: "phase",
+      phase: "approvedElsewhere",
+    });
+    // no structured body: the regex still maps the old detail
+    expect(mapActionResponse(409, "Proposal already confirmed", null)).toEqual({
+      kind: "phase",
+      phase: "approvedElsewhere",
+    });
+    // an unrelated 409 stays the ledger-changed error
+    expect(mapActionResponse(409, "stale", {})).toEqual({
+      kind: "error",
+      message: "Couldn't apply: " + LEDGER_CHANGED_MSG,
+    });
+  });
   test("422 and 500 carry the server detail", () => {
     expect(mapActionResponse(422, ALL_SKIPPED_MSG)).toEqual({
       kind: "error",

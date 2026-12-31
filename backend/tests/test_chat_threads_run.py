@@ -314,6 +314,17 @@ def test_one_run_per_key():
     assert q.start_run("b") is not None
 
 
+def test_run_cap_and_busy_thread_order(monkeypatch):
+    from backend import config
+
+    monkeypatch.setattr(config, "MAX_ACTIVE_RUNS", 2)
+    q.start_run("a")
+    assert q.start_run("b") is not None  # one below the cap starts
+    with pytest.raises(q.RunCapReached):
+        q.start_run("c")  # exactly at the cap
+    assert q.start_run("a") is None  # a busy thread reads busy, not capped
+
+
 def test_last_is_capped():
     for i in range(25):
         q.release_run(q.start_run(f"k{i}"))

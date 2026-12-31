@@ -489,6 +489,8 @@ async function mockSettings(page: Page) {
     get({ accounts: [{ id: 1, name: "ZZ Bank", type: "liquid", currency: "IDR", current_balance: 1234567890 }] }), // pii-ok synthetic
   );
   await page.route("**/api/platforms", get([{ id: 7, name: "ZZ Exchange", kind: "crypto app" }]));
+  // Phase 50: admin-only cards render only for an admin, so the S0 baseline needs one.
+  await page.route("**/api/auth/me", get({ username: "zz-admin", display_name: null, is_admin: true }));
   await page.route(
     "**/api/settings",
     get({
@@ -815,7 +817,7 @@ const S0: Record<string, { hist: Record<string, number>; spot: DesktopSpot } | u
   records: { hist: {"12px": 7, "14px": 18, "16px": 3, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic
   inbox: { hist: {"12px": 17, "14px": 17, "20px": 2, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "0px"}, "pillH": null} }, // pii-ok synthetic; 12px 20→17 in 261121-q4n (one status line per card, code note moved to the intro)
   chat: { hist: {"12px": 6, "14px": 11, "15px": 2, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": null, "pillH": null} }, // pii-ok synthetic
-  settings: { hist: {"12px": 13, "13px": 1, "13.3333px": 1, "14px": 28, "15px": 7, "16px": 4, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic // 261122-rmp: provider pills and API Keys card removed
+  settings: { hist: {"12px": 15, "13px": 1, "13.3333px": 1, "14px": 38, "15px": 9, "16px": 5, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic // 261122-rmp: provider pills and API Keys card removed; 46-07 adds the Password card (12px +4, 14px +2, 16px +4); the card starts collapsed, so its fields are not counted (12px -4, 16px -3); 51-07 People card and 51-08 Activity card and SET-03 notice (12px +1, 14px +7, 15px +2); 51-09 hide-amounts row (12px +1, 14px +1)
 };
 
 async function expectDesktopUnchanged(page: Page, key: string) {
@@ -877,6 +879,7 @@ test.describe("S0 desktop unchanged (261116-s7w)", () => {
     await mockChatEmpty(page);
     await page.goto("/chat");
     await expect(page.getByRole("textbox", { name: "Ask monai a question" })).toBeVisible();
+    await expect(page.getByTestId("example-question")).toHaveCount(5); // they wait for the setup state (52 A2)
     await expectDesktopUnchanged(page, "chat");
   });
 
@@ -1537,9 +1540,22 @@ test.describe("design review 261121-efd desktop", () => {
   });
 });
 
+// The saved choice lives on the account now (Phase 51): /me answers with it and the eye's PUT updates it.
+async function mockHidePreference(page: Page) {
+  let saved: boolean | undefined;
+  await page.route("**/api/auth/me", (r) =>
+    r.fulfill(json({ username: "zz-user", display_name: null, is_admin: false, preferences: saved === undefined ? {} : { hide_amounts: saved } })),
+  );
+  await page.route("**/api/me/preferences", (r) => {
+    saved = r.request().postDataJSON().hide_amounts;
+    return r.fulfill(json({ preferences: { hide_amounts: saved } }));
+  });
+}
+
 test.describe("hide amounts (261121-fwp)", () => {
   test("the eye button masks the hero amounts, keeps the %, and is remembered", async ({ page }) => {
     await mockInvestments(page);
+    await mockHidePreference(page);
     await page.goto("/investments");
     // The header column only: the range pills beside it ("1M", "3M") carry digits too.
     const hero = page.locator(".hero-head > div").first();
@@ -1571,6 +1587,7 @@ test.describe("hide amounts with motion (261121-fwp)", () => {
 
   test("hiding rolls the figures down to 0 first, then shows dots", async ({ page }) => {
     await mockInvestments(page);
+    await mockHidePreference(page);
     await page.goto("/investments");
     const total = page.locator(".hero-head > div").first().locator(".roll").first();
     await expect(total.locator(".sr-only")).toHaveText("2,469,135,780"); // pii-ok synthetic
@@ -1631,4 +1648,241 @@ test.describe("Records filters at mid width", () => {
     for (const id of ["rec-min", "rec-max"])
       expect(Math.round((await page.locator(`#${id}`).boundingBox())!.width)).toBe(120);
   });
+});
+
+// ===========================================================================
+// Setup walkthrough (52-02)
+// ===========================================================================
+
+test.describe("Setup walkthrough (52-02)", () => {
+  const LONG = "A".repeat(128);
+  const setup = { step: null, skipped: [], deferred: false, done: false };
+
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/auth/me", (r) => r.fulfill(json({ username: "riley", preferences: {}, setup })));
+    await page.route("**/api/me/onboarding", (r) => r.fulfill(json({ setup })));
+    await page.route("**/api/accounts", (r) =>
+      r.request().method() === "POST"
+        ? r.fulfill({ status: 422, json: { detail: `An account named '${LONG}' already exists` } })
+        : r.fulfill(json([
+            { id: 1, name: "Cash", type: "liquid", currency: "USD", is_owner: true, member_usernames: ["sam"] },
+            { id: 2, name: LONG, type: "liquid", currency: "IDR", is_owner: false, owner_username: "alex", member_usernames: ["riley", "sam"] },
+          ])),
+    );
+    await page.route("**/api/net-worth", (r) =>
+      r.fulfill(json({ liquid_accounts: [{ id: 1, native_balance: 1500.5 }, { id: 2, native_balance: 9000000 }], investment_groups: [] })),
+    );
+  });
+
+  const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  for (const step of [1, 2, 3]) {
+    test(`/welcome?step=${step} fits at 375`, async ({ page }) => {
+      await page.goto(`/welcome?step=${step}`);
+      await expect(page.getByText(`Step ${step} of 3`)).toBeVisible();
+      await expect(page.getByRole("button", { name: step === 3 ? "Back" : "Skip this step", exact: true }).or(page.getByRole("button", { name: "Continue", exact: true }))).toBeVisible();
+      if (step === 1) {
+        await page.getByLabel("Name", { exact: true }).fill("Savings");
+        await page.getByLabel("Balance today (IDR)").fill("1500000");
+        await page.getByRole("button", { name: "Add account", exact: true }).click();
+        await expect(page.getByRole("alert").filter({ hasText: "Couldn't add the account" })).toBeVisible();
+        const lockup = (await page.getByText("monai", { exact: true }).boundingBox())!;
+        const skip = (await page.getByRole("button", { name: "Skip setup for now" }).boundingBox())!;
+        expect(skip.x).toBeGreaterThan(lockup.x + lockup.width);
+        expect(skip.y).toBeLessThan(lockup.y + lockup.height);
+        expect(lockup.y).toBeLessThan(skip.y + skip.height);
+      }
+      expect(await sideways(page)).toBe(0);
+      expect(await crossings(page.locator(".auth-card"))).toEqual([]);
+    });
+  }
+});
+
+test.describe("Holding dialog from setup (52-04)", () => {
+  const setup = { step: 2, skipped: [], deferred: false, done: false };
+
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/auth/me", (r) => r.fulfill(json({ username: "riley", preferences: {}, setup })));
+    await page.route("**/api/platforms", (r) => r.fulfill(json([{ id: 1, name: "Broker A", kind: null, currency: "IDR" }])));
+    await page.route("**/api/net-worth", (r) => r.fulfill(json({ liquid_accounts: [], investment_groups: [] })));
+    await page.route("**/api/accounts", (r) => r.fulfill(json([{ id: 1, name: "Savings", type: "liquid", currency: "USD" }])));
+  });
+
+  // The card sits inside the screen, nothing crosses it, and Save can be scrolled to.
+  async function sheetFits(page: Page) {
+    const dialog = page.getByRole("dialog", { name: "Add holding" });
+    const sheet = dialog.getByRole("heading", { name: "Add holding" }).locator("..");
+    const box = (await sheet.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(812);
+    expect(await crossings(sheet)).toEqual([]);
+    const save = dialog.getByRole("button", { name: "Add holding", exact: true });
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport({ ratio: 1 });
+  }
+
+  async function openFrom375(page: Page) {
+    await page.goto("/welcome");
+    await page.getByRole("button", { name: "Add holding", exact: true }).click();
+    return page.getByRole("dialog", { name: "Add holding" });
+  }
+
+  test("with every help line it fits, and Save is reachable", async ({ page }) => {
+    const dialog = await openFrom375(page);
+    await dialog.getByLabel("Quantity", { exact: true }).fill("1");
+    await dialog.getByLabel("Avg cost (IDR)").fill("9000000");
+    await expect(dialog.getByText("Total cost: Rp 9,000,000", { exact: true })).toBeVisible();
+    for (const type of ["crypto", "idx_stock", "mutual_fund"]) {
+      await dialog.getByLabel("Asset type", { exact: true }).selectOption(type);
+      await sheetFits(page);
+    }
+  });
+
+  test("with the bond fields and the rupiah-account line it fits, and Save is reachable", async ({ page }) => {
+    const dialog = await openFrom375(page);
+    await dialog.getByLabel("Asset type", { exact: true }).selectOption("bond");
+    await expect(dialog.getByText("A bond needs a rupiah account", { exact: false })).toBeVisible();
+    await sheetFits(page);
+  });
+});
+
+test.describe("Setup step 2 on a phone (52-04)", () => {
+  const setup = { step: 2, skipped: [], deferred: false, done: false };
+  const NAME = "B".repeat(80);
+  const platform = { id: 1, name: NAME, kind: "brokerage", currency: "IDR" };
+
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/auth/me", (r) => r.fulfill(json({ username: "riley", preferences: {}, setup })));
+    await page.route("**/api/platforms", (r) => r.fulfill(json([platform])));
+    await page.route("**/api/net-worth", (r) =>
+      r.fulfill(json({
+        liquid_accounts: [],
+        investment_groups: [{
+          platform_id: 1, platform_name: NAME,
+          holdings: [{ id: 2, ticker: "C".repeat(60), currency: "USD", asset_type: "other", quantity: "10", avg_cost: "1600000" }],
+        }],
+      })),
+    );
+  });
+
+  const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  test("long platform and ticker names, and the open platform form, stay inside the panel", async ({ page }) => {
+    await page.goto("/welcome");
+    await expect(page.getByText("converted from dollars", { exact: false }).first()).toBeVisible();
+    expect(await sideways(page)).toBe(0);
+    expect(await crossings(page.locator(".auth-card"))).toEqual([]);
+    await page.getByRole("button", { name: "Add platform", exact: true }).click();
+    await expect(page.getByLabel("Platform name", { exact: true })).toBeVisible();
+    expect(await sideways(page)).toBe(0);
+    expect(await crossings(page.locator(".auth-card"))).toEqual([]);
+  });
+
+  test("the open platform form stays inside its card on Settings", async ({ page }) => {
+    await page.route("**/api/platforms", (r) => r.fulfill(json([{ ...platform, name: "Broker A" }])));
+    await page.goto("/settings#platforms");
+    const section = page.locator("#platforms");
+    await section.getByRole("button", { name: "Add platform", exact: true }).click();
+    await expect(section.getByLabel("Platform name", { exact: true })).toBeVisible();
+    expect(await crossings(section)).toEqual([]);
+  });
+});
+
+test.describe("Setup step 3 and the chat strip on a phone (52-05)", () => {
+  const setup = { step: 3, skipped: [], deferred: false, done: false };
+  const NAME = "N".repeat(60);
+  const liquid = { id: 1, name: NAME, type: "liquid", currency: "IDR", is_owner: true };
+  const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  async function open(page: Page, url: string, accounts: unknown[]) {
+    await mockInbox(page, { list: [] });
+    await page.route(/\/api\/threads$/, (r) => r.fulfill(json([])));
+    await page.route("**/api/auth/me", (r) => r.fulfill(json({ username: "riley", preferences: {}, setup })));
+    await page.route("**/api/me/onboarding", (r) => r.fulfill(json({ setup })));
+    await page.route("**/api/accounts", (r) => r.fulfill(json(accounts)));
+    await page.route(/\/api\/query-stream$/, (r) =>
+      r.fulfill({ status: 200, contentType: "text/event-stream", body: `data: {"type":"error","code":"connection"}\n\ndata: [DONE]\n\n` }),
+    );
+    await page.goto(url);
+  }
+
+  const atLeast44 = async (targets: Locator) => {
+    const all = await targets.all();
+    expect(all.length).toBeGreaterThan(0);
+    for (const el of all) expect((await el.boundingBox())!.height, await el.innerText()).toBeGreaterThanOrEqual(44);
+  };
+
+  // No sideways scroll, full-size targets, and the last action can be scrolled clear of composer and dock.
+  async function stripFits(page: Page, region: Locator) {
+    expect(await sideways(page)).toBe(0);
+    expect(await crossings(region)).toEqual([]);
+    await atLeast44(region.locator("button"));
+    const last = region.getByRole("button", { name: "Skip setup for now" });
+    await last.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    expect(
+      await last.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }),
+    ).toBe(true);
+    const dock = (await page.getByRole("navigation", { name: "Main" }).boundingBox())!;
+    const ask = (await page.getByRole("button", { name: "Ask", exact: true }).boundingBox())!;
+    expect(ask.y + ask.height).toBeLessThanOrEqual(dock.y);
+  }
+
+  test("the strip with its prompts stacks them and wraps a long account name", async ({ page }) => {
+    await open(page, "/chat", [liquid]);
+    const region = page.getByRole("region", { name: "Ask a question, then ask for a change" });
+    const prompts = region.getByTestId("setup-prompt");
+    await expect(prompts).toHaveCount(2);
+    const [first, second] = [(await prompts.nth(0).boundingBox())!, (await prompts.nth(1).boundingBox())!];
+    expect(second.x).toBe(first.x);
+    expect(second.y).toBeGreaterThanOrEqual(first.y + first.height);
+    await expect(prompts.nth(1)).toContainText(NAME);
+    expect(await prompts.nth(1).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await stripFits(page, region);
+    await prompts.nth(1).click();
+    await expect(page.getByTestId("composer-note")).toBeVisible();
+    // The hint takes its own line in the composer, so it prints over nothing.
+    const note = (await page.getByTestId("composer-note").boundingBox())!;
+    expect(note.y).toBeGreaterThanOrEqual((await page.locator(".composer-sticky").boundingBox())!.y);
+    await stripFits(page, region);
+  });
+
+  test("an answer that fails in setup leaves the end of the conversation in view", async ({ page }) => {
+    await open(page, "/chat", [liquid]);
+    await page.getByTestId("setup-prompt").first().click();
+    await page.getByLabel("Ask monai a question").press("Enter");
+    await expect(page.getByRole("region", { name: "The chat can't answer right now" })).toBeVisible();
+    await expect(page.getByRole("log").getByRole("button", { name: "Ask again" })).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+  });
+
+  test("the strip after a failed answer fits", async ({ page }) => {
+    await open(page, "/chat", [liquid]);
+    await page.getByTestId("setup-prompt").first().click();
+    await page.getByLabel("Ask monai a question").press("Enter");
+    const region = page.getByRole("region", { name: "The chat can't answer right now" });
+    await expect(region).toBeVisible();
+    await stripFits(page, region);
+  });
+
+  test("the strip with no account fits", async ({ page }) => {
+    await open(page, "/chat", []);
+    const region = page.getByRole("region", { name: "Add an account first" });
+    await expect(region).toBeVisible();
+    await stripFits(page, region);
+  });
+
+  for (const [what, accounts, name] of [["an account", [liquid], "Open the chat"], ["no account", [], "Add an account"]] as const) {
+    test(`step 3 with ${what} has full-size buttons and no sideways scroll`, async ({ page }) => {
+      await open(page, "/welcome?step=3", [...accounts]);
+      await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+      expect(await sideways(page)).toBe(0);
+      expect(await crossings(page.locator(".auth-card"))).toEqual([]);
+      await atLeast44(page.locator(".auth-card").locator("button"));
+    });
+  }
 });

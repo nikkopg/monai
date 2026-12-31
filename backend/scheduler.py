@@ -31,24 +31,34 @@ def daily_portfolio_snapshot_job() -> None:
     this safely reuses the existing sync `get_session_sync()` path without
     blocking the asyncio event loop.
 
-    Refreshes all prices (force=True — the snapshot wants today's freshest
-    values), writes per-holding history rows, then commits. Both callees are
-    per-ticker try/except internally, so one failing source never aborts the run.
+    Refreshes all prices once, system-wide (force=True — the snapshot wants today's
+    freshest values), then writes each active user's per-holding history rows in
+    that user's own session and commit (D-21). A scheduler thread inherits no
+    ContextVars, so each user is set explicitly. One user's failure is logged and
+    the loop goes on; per-ticker errors are already absorbed inside the callees.
     """
+    from backend import scope, users
     from backend.db import get_session_sync
     from backend.portfolio import snapshot_all_holdings
     from backend.prices import refresh_all_prices
 
-    with get_session_sync() as db:
+    with scope.as_user(users.admin_user_id()), get_session_sync() as db:
         refresh_all_prices(db, force=True)
-        snapshot_all_holdings(db)
         db.commit()
+    for uid in users.active_user_ids():
+        try:
+            with scope.as_user(uid), get_session_sync() as db:
+                snapshot_all_holdings(db)
+                db.commit()
+        except Exception:
+            logger.exception("daily snapshot failed for user %s; the other users go on", uid)
 
 
-def refresh_today_snapshot_job() -> None:
-    """After a trade or an approved proposal: rewrite today's snapshot rows from
-    current holdings and cached prices, so a new or changed position counts today
-    instead of after the next 01:00 run. No price fetch (a ticker with no cached
+def refresh_today_snapshot_job(user_id: int) -> None:
+    """After a trade or an approved proposal: rewrite `user_id`'s snapshot rows for today
+    from current holdings and cached prices, so a new or changed position counts today
+    instead of after the next 01:00 run. Queued by a route with the acting user's id
+    (D-09); other users' rows are untouched. No price fetch (a ticker with no cached
     price yet stays out until the next refresh). One transaction: a failure keeps
     the old rows. Never raises.
     """
@@ -56,14 +66,18 @@ def refresh_today_snapshot_job() -> None:
 
     from sqlalchemy import delete
 
+    from backend import scope
     from backend.db import get_session_sync
     from backend.models import PortfolioValueHistory
     from backend.portfolio import snapshot_all_holdings
 
     try:
-        with get_session_sync() as db:
+        with scope.as_user(user_id), get_session_sync() as db:
             # same date.today() as snapshot_all_holdings
-            db.execute(delete(PortfolioValueHistory).where(PortfolioValueHistory.snapshot_date == date.today()))
+            db.execute(delete(PortfolioValueHistory).where(
+                PortfolioValueHistory.snapshot_date == date.today(),
+                PortfolioValueHistory.owner_user_id == user_id,
+            ))
             snapshot_all_holdings(db)
             db.commit()
     except Exception:
@@ -75,11 +89,12 @@ def daily_fx_warm_job() -> None:
 
     Never raises — a vendor outage is a log line, not a crashed job.
     """
+    from backend import scope, users
     from backend.db import get_session_sync
     from backend.fx import warm_recent_rates
 
     try:
-        with get_session_sync() as db:
+        with scope.as_user(users.admin_user_id()), get_session_sync() as db:
             n = warm_recent_rates(db)
         logger.info("fx warm: %d rate(s) stored", n)
     except Exception:
@@ -88,30 +103,33 @@ def daily_fx_warm_job() -> None:
 
 def daily_attachment_purge_job() -> None:
     """Sync job: NULL the raw bytes of attachments past the retention window."""
+    from backend import scope, users
     from backend.attachments import purge_expired
     from backend.db import get_session_sync
 
-    with get_session_sync() as db:
+    with scope.as_user(users.admin_user_id()), get_session_sync() as db:
         n = purge_expired(db)
     logger.info("attachment purge: %d raw file(s) cleared", n)
 
 
 def daily_bond_proposals_job() -> None:
-    """Sync job: propose the due SBN coupons and maturities (pending only, nothing applied).
+    """Sync job: propose each active user's due SBN coupons and maturities (pending only, nothing applied).
 
-    Never raises: an error or a race on the unique schedule key rolls back and the next run retries.
+    Per user, in its own session and commit (D-21). Never raises: one user's error or a race on
+    the unique schedule key rolls back that user only, and the next run retries.
     """
-    from backend import fx
+    from backend import fx, scope, users
     from backend.bonds import propose_due
     from backend.db import get_session_sync
 
-    try:
-        with get_session_sync() as db:
-            n = propose_due(db, fx._jakarta_today())
-            db.commit()
-        logger.info("bond proposals: %d created", n)
-    except Exception:
-        logger.exception("bond proposals failed")
+    for uid in users.active_user_ids():
+        try:
+            with scope.as_user(uid), get_session_sync() as db:
+                n = propose_due(db, fx._jakarta_today())
+                db.commit()
+            logger.info("bond proposals: %d created for user %s", n, uid)
+        except Exception:
+            logger.exception("bond proposals failed for user %s", uid)
 
 
 def build_scheduler() -> AsyncIOScheduler:

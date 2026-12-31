@@ -7,6 +7,7 @@ Provides:
   api_key      — sets MONAI_API_KEY env var for tests that exercise write endpoints
   approver_key — sets MONAI_APPROVER_KEY for approve/reject tests; differs from api_key
   authed       — opt-in: client + api_key, with the MONAI_API_KEY header set for one test
+  user_session — opt-in: a live session for the admin; yields the X-Monai-Session header dict
 
 Import-time note:
   backend.auth reads _CONFIGURED_KEY (from the MONAI_API_KEY env var, default
@@ -122,6 +123,11 @@ def _migrate_to_head() -> None:
     command.upgrade(cfg, "head")
 
 
+# Migration 026 assigns existing rows to the admin and is a dry run unless armed. monai_test is
+# never empty, so arm it for the whole process (every scratch upgrade to head included). Plain
+# assignment, not setdefault, so an empty inherited value cannot leave it unarmed. Safe: the
+# guard above already refused the live database.
+os.environ["MONAI_OWNERSHIP_026_APPLY"] = "1"
 _ensure_test_database()
 _migrate_to_head()
 
@@ -208,6 +214,40 @@ def authed(client: TestClient, api_key: str):
     client.headers.pop("MONAI_API_KEY", None)
 
 
+@pytest.fixture(scope="session")
+def _admin_id() -> int:
+    with _app_engine.connect() as conn:
+        return conn.execute(text("SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1")).scalar_one()
+
+
+@pytest.fixture(autouse=True)
+def _admin_in_context(_admin_id):
+    """Phase 47: direct apply_* calls and ORM constructors in tests act as the admin, because
+    owner columns are stamped from scope.CURRENT_USER_ID. A route with current_user overrides
+    it, and a job under test resets it to None itself."""
+    from backend import scope
+
+    token = scope.CURRENT_USER_ID.set(_admin_id)
+    yield
+    scope.CURRENT_USER_ID.reset(token)
+
+
+@pytest.fixture()
+def user_session():
+    """Phase 46: a live session for the admin (looked up by is_admin, never by name).
+
+    Yields {"X-Monai-Session": <raw token>}; the row is deleted in teardown.
+    """
+    from backend import users
+
+    with _app_engine.connect() as conn:
+        admin_id = conn.execute(text("SELECT id FROM users WHERE is_admin")).scalar_one()
+    raw, _ = users.create_session(admin_id, False)
+    yield {"X-Monai-Session": raw}
+    with _app_engine.begin() as conn:
+        conn.execute(text("DELETE FROM sessions WHERE token_hash = :h"), {"h": users.token_hash(raw)})
+
+
 _TEST_APPROVER_KEY = "test-approver-key-fixture"
 
 
@@ -233,12 +273,12 @@ def _clear_fx_today_memo():
 @pytest.fixture(autouse=True)
 def _no_after_trade_snapshot(monkeypatch):
     """Trade and approve routes queue refresh_today_snapshot_job, which rewrites
-    today's value-history rows for EVERY holding in the shared test DB and so
+    today's value-history rows for the acting user's holdings and so
     leaves rows on other tests' platforms. Off by default; a test that checks it
     restores `backend.scheduler.refresh_today_snapshot_job` itself."""
     import backend.main as main_mod
 
-    monkeypatch.setattr(main_mod, "refresh_today_snapshot_job", lambda: None)
+    monkeypatch.setattr(main_mod, "refresh_today_snapshot_job", lambda *a: None)
 
 
 @pytest.fixture(autouse=True)

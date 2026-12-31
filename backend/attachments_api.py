@@ -19,9 +19,10 @@ from backend.attachments import (
     ALLOWED_TYPES_TEXT, MAX_UPLOAD_BYTES, NeedsPassword, current_locality, ingest, llm_target, purge_expired,
     sniff, store, summary_for,
 )
-from backend.auth import require_api_key
+from backend.auth import current_user, require_api_key
 from backend.db import get_session_sync
-from backend.models import Account
+from backend import scope
+from backend.scope import current_user_id
 from backend.schemas import AttachmentUploadOut
 
 log = logging.getLogger(__name__)
@@ -31,16 +32,20 @@ MAX_PASSWORD_CHARS = 256
 
 
 def _prepare(thread_id: uuid.UUID, account_id: int):
-    """Lazy purge, check the account, get-or-create the thread: (name, currency, LLM target)."""
+    """Lazy purge, check the caller's account, get-or-create the caller's thread: (name, currency, LLM target)."""
     with get_session_sync() as db:
         purge_expired(db)
-        acct = db.get(Account, account_id)  # explicit, so a bad id is a 422 and never an FK 500
-        if acct is None or acct.type != "liquid":
+        try:  # explicit, so a bad or foreign id is a 422 and never an FK 500 (CR-02)
+            acct = scope.require_account(db, account_id)
+        except scope.NotFound:
+            raise ValueError("Choose an account that can take transactions.")
+        if acct.type != "liquid":
             raise ValueError("Choose an account that can take transactions.")
         db.execute(
-            text("INSERT INTO threads (id, title) VALUES (:id, '') ON CONFLICT (id) DO NOTHING"),
-            {"id": thread_id},
+            text("INSERT INTO threads (id, title, user_id) VALUES (:id, '', :uid) ON CONFLICT (id) DO NOTHING"),
+            {"id": thread_id, "uid": current_user_id()},  # fail-closed: no user, no thread
         )
+        scope.require_thread(db, thread_id)  # another user's uuid conflicted above: 404, nothing stored
         db.commit()
         return acct.name, acct.currency or "IDR", llm_target(db)
 
@@ -57,7 +62,7 @@ def _store(thread_id, filename, mime, kind, data, parsed, account_id):
 
 @router.post(
     "/threads/{thread_id}/attachments", response_model=AttachmentUploadOut,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(current_user)],
 )
 async def upload_attachment(
     thread_id: uuid.UUID,
@@ -101,7 +106,7 @@ async def upload_attachment(
     )
 
 
-@router.get("/attachments/locality", dependencies=[Depends(require_api_key)])
+@router.get("/attachments/locality", dependencies=[Depends(require_api_key), Depends(current_user)])
 async def attachments_locality():
     """{local, destination}: where an attached file would be sent (D-14)."""
 

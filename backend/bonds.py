@@ -74,16 +74,22 @@ def propose_due(db, today: date) -> int:
     One 'schedule' proposal per bond position and pay date. A date is skipped when any
     schedule proposal with its key exists (pending, confirmed or rejected) or a dividend
     event already sits on it; uq_proposals_schedule_key makes a duplicate impossible even
-    under a race. Adds to the caller's transaction and never commits.
+    under a race. Acts for the user in context: it reads that user's bond holdings and keys
+    only, and each proposal belongs to that user (D-21), so a job runs it once per owner.
+    Adds to the caller's transaction and never commits.
     """
     from sqlalchemy import func, text
 
+    from backend import scope
     from backend.models import Account, Holding, PortfolioEvent
     from backend.tools import _make_proposal  # lazy: tools imports a lot, avoid an import cycle
 
-    seen = {k for (k,) in db.execute(text("SELECT payload->>'key' FROM proposals WHERE channel = 'schedule'"))}
+    seen = {k for (k,) in db.execute(
+        text("SELECT payload->>'key' FROM proposals WHERE channel = 'schedule' AND created_by_user_id = :uid"),
+        scope.uid_params())}
     made = 0
-    holdings = db.query(Holding).filter(Holding.asset_type == "bond", Holding.quantity > 0).all()
+    holdings = db.query(Holding).filter(
+        Holding.asset_type == "bond", Holding.quantity > 0, Holding.platform_id.in_(scope.owned_platform_ids())).all()
     for h in holdings:
         if None in (h.coupon_rate, h.coupon_day, h.maturity_date, h.coupon_account_id):
             logger.info("bond %s on platform %s has incomplete terms; no proposal", h.ticker, h.platform_id)

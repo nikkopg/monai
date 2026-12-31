@@ -200,7 +200,8 @@ export const balanceAdjustmentProposal = (o: Partial<InboxProposal> = {}) =>
 // ---------------------------------------------------------------------------
 
 export type Mode = "ok" | "abort" | "hang" | number;
-export type Responder = { status: number; detail?: string; abort?: boolean };
+/** `body`, when set, is served verbatim as the JSON body (a 409 naming the decider). */
+export type Responder = { status: number; detail?: string; abort?: boolean; body?: Record<string, unknown> };
 export type Kind = "approve" | "reject" | "skip" | "list" | "counts";
 export type Req = { method: string; url: string; body: unknown };
 
@@ -274,7 +275,7 @@ export async function mockInbox(page: Page, init: Partial<InboxMock> = {}): Prom
     if (r.abort) return route.abort();
     return route.fulfill({
       status: r.status,
-      json: r.detail === undefined ? {} : { detail: r.detail },
+      json: r.body ?? (r.detail === undefined ? {} : { detail: r.detail }),
     });
   };
   const find = (route: Route) => {
@@ -338,4 +339,13 @@ export async function mockInbox(page: Page, init: Partial<InboxMock> = {}): Prom
   });
 
   return mock;
+}
+
+/** Mock the viewer (/api/auth/me): a username, or null for a failing call. Register after mockInbox. */
+export async function mockMe(page: Page, username: string | null) {
+  await page.route(/\/api\/auth\/me$/, (route) =>
+    username === null
+      ? route.fulfill({ status: 500, json: { detail: "boom" } })
+      : route.fulfill({ json: { username, display_name: username, is_admin: false } })
+  );
 }

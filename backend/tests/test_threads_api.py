@@ -350,3 +350,82 @@ def test_clear_keeps_messages(env):
     assert r.json() == {"summary_upto_seq": 4, "has_summary": False}
     d = client.get(f"/threads/{tid}", headers=h).json()
     assert len(d["messages"]) == 4 and d["has_summary"] is False and d["summary_upto_seq"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Another user's thread behaves like a missing one (Phase 48 D-17a).
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def foreign(env):
+    """A non-admin user's thread with one message; the requests below run as the admin."""
+    with SessionLocal() as db:
+        uid = db.execute(
+            text("INSERT INTO users (username) VALUES (:u) RETURNING id"),
+            {"u": f"zz48t_{uuid.uuid4().hex[:6]}"},
+        ).scalar_one()
+        t = Thread(title="zz48 foreign", user_id=uid)
+        db.add(t)
+        db.flush()
+        db.add(Message(thread_id=t.id, seq=1, role="user", content="zz48 private", status="complete", parts={}))
+        db.commit()
+        tid = t.id
+    yield tid
+    with SessionLocal() as db:
+        db.execute(text("DELETE FROM threads WHERE id = :t"), {"t": tid})
+        db.execute(text("DELETE FROM users WHERE id = :u"), {"u": uid})
+        db.commit()
+
+
+def _thread_state(tid):
+    with SessionLocal() as db:
+        return (
+            db.execute(text("SELECT title, summary, summary_upto_seq FROM threads WHERE id = :t"), {"t": tid}).one(),
+            db.execute(text("SELECT count(*) FROM messages WHERE thread_id = :t"), {"t": tid}).scalar(),
+            sorted(db.execute(text("SELECT server_id FROM thread_mcp_servers WHERE thread_id = :t"), {"t": tid}).scalars()),
+        )
+
+
+def test_turn_on_foreign_thread_reads_nothing(env, foreign, monkeypatch):
+    client, h, _ = env
+    model_calls = []
+
+    async def _spy(question, **kw):
+        model_calls.append(question)
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(q, "agent_stream", _spy)
+    body = {"question": "zz48 probe"}
+    missing = client.post("/query-stream", json={**body, "thread_id": str(uuid.uuid4())}, headers=h)
+    r = client.post("/query-stream", json={**body, "thread_id": str(foreign)}, headers=h)
+    assert (r.status_code, r.text) == (missing.status_code, missing.text) == (404, '{"detail":"Thread not found"}')
+    assert _thread_state(foreign)[1] == 1
+    assert model_calls == [] and q._ACTIVE == {}
+
+
+_WRITES = [
+    ("patch", "/threads/{}", {"title": "zz48 renamed"}),
+    ("delete", "/threads/{}", None),
+    ("post", "/threads/{}/compact", None),
+    ("post", "/threads/{}/clear", None),
+    ("put", "/threads/{}/mcp-servers", {"server_ids": []}),
+]
+
+
+@pytest.mark.parametrize("active", [False, True])
+@pytest.mark.parametrize("method,path,body", _WRITES, ids=lambda v: v if isinstance(v, str) else None)
+def test_foreign_thread_writes_match_missing(env, foreign, method, path, body, active):
+    client, h, _ = env
+
+    def call(tid):
+        if active:
+            q._ACTIVE.clear()
+            q.start_run(str(tid))
+        r = getattr(client, method)(path.format(tid), headers=h, **({} if body is None else {"json": body}))
+        return r.status_code, r.text
+
+    before = _thread_state(foreign)
+    got = call(foreign)
+    assert got == call(uuid.uuid4()) and got[0] == 404
+    assert _thread_state(foreign) == before

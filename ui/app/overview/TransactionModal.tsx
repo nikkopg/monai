@@ -64,6 +64,8 @@ type Props = {
   accounts: AccountOption[];
   onClose: () => void;
   onSaved: () => void;
+  /** An edit answered 404: the row is gone (optional; the modal shows its usual error without it). */
+  onStale?: () => void;
 };
 
 // Format a Date (or ISO string) as a `datetime-local`-compatible string using
@@ -106,6 +108,7 @@ export default function TransactionModal({
   accounts,
   onClose,
   onSaved,
+  onStale,
 }: Props) {
   const isEdit = editingTx != null;
   // The account decides the currency (Phase 42); the modal only displays it
@@ -351,6 +354,8 @@ export default function TransactionModal({
         } else {
           onClose();
         }
+      } else if (r.status === 404 && isEdit && onStale) {
+        onStale();
       } else {
         let detail = `HTTP ${r.status}`;
         try {

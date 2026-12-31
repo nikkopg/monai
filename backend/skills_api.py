@@ -1,7 +1,7 @@
 """
 Skill routes (Phase 40): list, view and switch the owner's SKILL.md packs.
 
-All three routes sit behind require_api_key. A request `name` is matched against
+All three routes are admin-only and sit behind require_api_key. A request `name` is matched against
 the scan listing and never joined into a path. Enabling echoes the hash the owner
 viewed (A-02): a file edited after the panel opened answers 409, so approval
 always binds to the exact text that was seen. Every toggle writes an audit row in
@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend import skills
-from backend.auth import require_api_key
+from backend.auth import require_admin, require_api_key
 from backend.db import get_session
 from backend.models import AppSetting, AuditLog
 
@@ -34,7 +34,7 @@ def _find(name: str) -> skills.Skill:
     return s
 
 
-@router.get("/skills", dependencies=[Depends(require_api_key)])
+@router.get("/skills", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def list_skills(db: Session = Depends(get_session)):
     enabled = skills.read_enabled(db)
     found = skills.scan()
@@ -60,7 +60,7 @@ def list_skills(db: Session = Depends(get_session)):
     return rows
 
 
-@router.get("/skills/{name}", dependencies=[Depends(require_api_key)])
+@router.get("/skills/{name}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def get_skill(name: str):
     s = _find(name)
     if not s.valid:
@@ -71,7 +71,7 @@ def get_skill(name: str):
         raise HTTPException(422, str(e)) from None
 
 
-@router.put("/skills/{name}", dependencies=[Depends(require_api_key)])
+@router.put("/skills/{name}", dependencies=[Depends(require_api_key), Depends(require_admin)])
 def put_skill(name: str, body: SkillToggle, db: Session = Depends(get_session)):
     cur = dict(skills.read_enabled(db))
     prior = cur.get(name)

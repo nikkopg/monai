@@ -277,7 +277,7 @@ test.describe("CategoryManager writes", () => {
     await expect.poll(() => body?.name).toBe("ZZTest Meals");
   });
 
-  test("Merge into… confirms with the affected count before posting", async ({ page }) => {
+  test("Merge into… says everyone's records move, with no count, before posting", async ({ page }) => {
     await mockGets(page);
     let body: Record<string, unknown> | null = null;
     await page.route("**/api/categories/merge", (route) => {
@@ -290,7 +290,7 @@ test.describe("CategoryManager writes", () => {
     await page.getByRole("menuitem", { name: "Merge into…", exact: true }).click();
     await page.getByRole("button", { name: "Merge categories", exact: true }).click();
     await expect(
-      page.getByText('Merge "ZZTest Food" into "ZZTest Transport"? 3 transactions will be updated. This can\'t be undone.')
+      page.getByText('Merge "ZZTest Food" into "ZZTest Transport"? Every record in "ZZTest Food" moves, including other people\'s records you can\'t see. This can\'t be undone.', { exact: true })
     ).toBeVisible();
     expect(body).toBeNull();
     await page.getByRole("button", { name: "Merge", exact: true }).click();
@@ -341,5 +341,125 @@ test.describe("Ollama model picker", () => {
     await page.goto("/settings");
     await expect(page.getByTestId("model-note")).toHaveText("Couldn't reach Ollama, so type the model name.");
     await expect(page.locator("input#set-model")).toHaveValue("example-model:7b");
+  });
+});
+
+// Phase 46 (AUTH-06): the Password card. PUT /api/auth/password is always mocked
+// here, so nothing reaches a backend; passwords are generated per test.
+test.describe("Password card", () => {
+  const pw = (tag: string) => `synthetic-${tag}-${Math.random().toString(36).slice(2, 10)}`;
+  const current = (page: Page) => page.getByLabel("Current password");
+  const fresh = (page: Page) => page.getByLabel("New password", { exact: true });
+  const confirm = (page: Page) => page.getByLabel("Confirm new password");
+  const change = (page: Page) => page.getByRole("button", { name: "Change password" });
+
+  async function open(page: Page, answer: (body: unknown) => { status: number; json: object } | null) {
+    const bodies: unknown[] = [];
+    await page.route("**/api/auth/password", async (route) => {
+      if (route.request().method() !== "PUT") return route.fulfill({ status: 405, json: {} });
+      bodies.push(route.request().postDataJSON());
+      const a = answer(bodies.at(-1));
+      if (a) await route.fulfill(a);
+      // a null answer holds the request open
+    });
+    await page.goto("/settings");
+    await page.waitForLoadState("networkidle");
+    await change(page).click();
+    return bodies;
+  }
+  async function fill(page: Page, cur: string, next: string, again = next) {
+    await current(page).fill(cur);
+    await fresh(page).fill(next);
+    await confirm(page).fill(again);
+  }
+
+  test("starts collapsed: Change password opens the form, Cancel closes and clears it", async ({ page }) => {
+    await page.goto("/settings");
+    await page.waitForLoadState("networkidle");
+    await expect(change(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(current(page)).toHaveCount(0);
+    await change(page).click();
+    await expect(current(page)).toBeFocused();
+    await current(page).fill(pw("cur"));
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(current(page)).toHaveCount(0);
+    await expect(change(page)).toBeFocused();
+    await change(page).click();
+    await expect(current(page)).toHaveValue("");
+  });
+
+  test("sits directly above Preferences and names the signed-in user", async ({ page }) => {
+    await page.goto("/settings");
+    await page.waitForLoadState("networkidle");
+    await change(page).click();
+    const h2 = page.getByRole("heading", { level: 2 });
+    await expect(h2.filter({ hasText: "Password" })).toBeVisible();
+    const names = await h2.allTextContents();
+    expect(names.indexOf("Password")).toBe(names.indexOf("Preferences") - 1);
+    await expect(
+      page.getByText("Signed in as admin. Changing your password signs you out on every other device. This one stays signed in.")
+    ).toBeVisible();
+    await expect(fresh(page)).toHaveAccessibleDescription(/At least 10 characters\./);
+    for (const [f, ac] of [[current(page), "current-password"], [fresh(page), "new-password"], [confirm(page), "new-password"]] as const) {
+      await expect(f).toHaveAttribute("type", "password");
+      await expect(f).toHaveAttribute("autocomplete", ac);
+    }
+  });
+
+  test("success clears the fields, says other devices were signed out and keeps focus", async ({ page }) => {
+    const bodies = await open(page, () => ({ status: 200, json: { ok: true } }));
+    const [cur, next] = [pw("cur"), pw("new")];
+    await fill(page, cur, next);
+    await change(page).click();
+    await expect(page.getByRole("status").filter({ hasText: "Password changed. Other devices were signed out." })).toBeVisible();
+    expect(bodies).toEqual([{ current_password: cur, new_password: next }]);
+    for (const f of [current(page), fresh(page), confirm(page)]) await expect(f).toHaveValue("");
+    await expect(change(page)).toBeFocused();
+  });
+
+  test("a wrong current password is flagged under that field, which alone is cleared", async ({ page }) => {
+    await open(page, () => ({ status: 422, json: { detail: "That isn't your current password." } }));
+    const next = pw("new");
+    await fill(page, pw("cur"), next);
+    await change(page).click();
+    await expect(current(page)).toHaveAccessibleDescription("That isn't your current password.");
+    await expect(current(page)).toHaveAttribute("aria-invalid", "true");
+    await expect(current(page)).toHaveValue("");
+    await expect(fresh(page)).toHaveValue(next);
+    await expect(confirm(page)).toHaveValue(next);
+  });
+
+  test("too short and mismatched are caught before any request", async ({ page }) => {
+    const bodies = await open(page, () => ({ status: 200, json: { ok: true } }));
+    await fill(page, pw("cur"), "short-9ch");
+    await change(page).click();
+    await expect(fresh(page)).toHaveAccessibleDescription(/Use at least 10 characters\./);
+    await expect(fresh(page)).toHaveAttribute("aria-invalid", "true");
+    await expect(fresh(page)).toBeFocused();
+    await fill(page, pw("cur"), pw("a"), pw("b"));
+    await change(page).click();
+    await expect(confirm(page)).toHaveAccessibleDescription("The two passwords don't match.");
+    await expect(fresh(page)).not.toHaveAttribute("aria-invalid", "true");
+    expect(bodies).toEqual([]);
+  });
+
+  test("any other failure says the current password still works", async ({ page }) => {
+    await open(page, () => ({ status: 500, json: { detail: "boom" } }));
+    await fill(page, pw("cur"), pw("new"));
+    await change(page).click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Couldn't change the password. Your current password still works. Try again." })
+    ).toBeVisible();
+  });
+
+  test("pending: Changing…, and a second click sends nothing", async ({ page }) => {
+    const bodies = await open(page, () => null);
+    await fill(page, pw("cur"), pw("new"));
+    await change(page).click();
+    const busy = page.getByRole("button", { name: "Changing…" });
+    await expect(busy).toBeVisible();
+    await busy.click({ force: true });
+    await page.waitForTimeout(300);
+    expect(bodies).toHaveLength(1);
   });
 });

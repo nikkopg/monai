@@ -4,6 +4,7 @@ import { input, label, tokens } from "../styles";
 import { fmtPlain } from "../lib/api";
 import { couponPreview, type BondTermsInput } from "../lib/bond";
 import Pills from "../components/Pills";
+import { accountOption, fundingHint, isSharedAccount, type SharedFlags } from "../lib/share";
 
 // ---------------------------------------------------------------------------
 // BondFields — the SBN coupon terms, shared by HoldingModal (Log event -> Buy)
@@ -35,8 +36,9 @@ export default function BondFields({
   value: BondTermsInput;
   onChange: (next: BondTermsInput) => void;
   nominal: number;
-  accounts: { id: number; name: string }[];
+  accounts: ({ id: number; name: string } & SharedFlags)[];
 }) {
+  const couponShared = isSharedAccount(accounts.find((a) => String(a.id) === value.couponAccountId));
   const set = (patch: Partial<BondTermsInput>) => onChange({ ...value, ...patch });
   const preview = couponPreview(nominal, parseFloat(value.rate), parseFloat(value.taxPct));
   const money = (n: number | undefined, sign = "") => (n === undefined ? "–" : `${sign}${fmtPlain(n)}`);
@@ -130,10 +132,16 @@ export default function BondFields({
           </option>
           {accounts.map((a) => (
             <option key={a.id} value={String(a.id)}>
-              {a.name}
+              {accountOption(a)}
             </option>
           ))}
         </select>
+        <p
+          aria-live="polite"
+          style={{ fontSize: "var(--fs-xs, 12px)", lineHeight: 1.5, color: tokens.color.muted3, margin: couponShared ? "4px 0 0" : 0 }}
+        >
+          {couponShared ? fundingHint("coupon") : ""}
+        </p>
       </div>
       <div
         data-testid="bond-preview"

@@ -4,6 +4,7 @@ Synthetic values only. Every seeded account, transaction and proposal is deleted
 in teardown. Never assert that a leftover row from another test is still pending:
 any GET /proposals bulk-expires stale rows.
 """
+import contextvars
 import datetime
 import inspect
 import json
@@ -694,7 +695,7 @@ def test_code_wrong_counts_durably_and_audit_row_has_no_codes(db_session, wallet
 
 
 def test_lock_five_wrong_codes_then_correct_refused_but_approver_key_works(
-        client, approver_key, db_session, wallets, mcp_proposal):
+        client, approver_key, db_session, wallets, mcp_proposal, user_session):
     w = wallets()
     p = mcp_proposal(_txn_payload((w.name, -10, _d(0))))
     stored = _db_row(db_session, p.id).code
@@ -706,14 +707,16 @@ def test_lock_five_wrong_codes_then_correct_refused_but_approver_key_works(
     with pytest.raises(ToolError, match="approve it in monai"):
         _confirm(p, stored)
     assert _db_row(db_session, p.id).status == "pending" and _tx_count(db_session, w.id) == 0
-    r = client.post(f"/proposals/{p.id}/approve", headers={"MONAI_APPROVER_KEY": approver_key})
+    r = client.post(f"/proposals/{p.id}/approve", headers={"MONAI_APPROVER_KEY": approver_key, **user_session})
     assert r.status_code == 200 and _tx_count(db_session, w.id) == 1
 
 
-def test_confirm_messy_code_applies_and_skips_are_not_applied(client, approver_key, db_session, wallets, mcp_proposal):
+def test_confirm_messy_code_applies_and_skips_are_not_applied(
+        client, approver_key, db_session, wallets, mcp_proposal, user_session):
     w = wallets()
     p = mcp_proposal(_txn_payload((w.name, -10, _d(0)), (w.name, -20, _d(1)), (w.name, -30, _d(2))))
-    r = client.patch(f"/proposals/{p.id}/rows/1", json={"skip": True}, headers={"MONAI_APPROVER_KEY": approver_key})
+    r = client.patch(
+        f"/proposals/{p.id}/rows/1", json={"skip": True}, headers={"MONAI_APPROVER_KEY": approver_key, **user_session})
     assert r.status_code == 200
     stored = _db_row(db_session, p.id).code
     messy = f"{stored[:3].lower()}-{stored[3:].lower()}"
@@ -844,8 +847,9 @@ def test_cap_parallel_guesses_never_overshoot(db_session, mcp_proposal):
             return str(e)
         return "NO ERROR"
 
-    with ThreadPoolExecutor(max_workers=12) as ex:
-        texts = list(ex.map(guess, range(60)))
+    with ThreadPoolExecutor(max_workers=12) as ex:  # the MCP transport carries the caller's context into each call
+        futures = [ex.submit(contextvars.copy_context().run, guess, n) for n in range(60)]
+        texts = [f.result() for f in futures]
     assert all(t.startswith("Wrong code") or "locked" in t or "Too many wrong codes" in t for t in texts)
     assert len(_fail_rows(db_session)) == mcp_writes.HOURLY_CAP
     rows = [_db_row(db_session, i) for i in ids]

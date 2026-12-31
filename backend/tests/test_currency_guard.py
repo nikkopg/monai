@@ -66,6 +66,8 @@ ALLOW = {
         "native USD of unconverted rows, reported as USD and never added to IDR (D-05/D-06)",
     ("writes.py", "SELECT COALESCE(SUM(amount), 0) FROM transactions"):
         "balance-adjustment math is native by design",
+    ("main.py", "SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM transactions WHERE account_id"):
+        "share preview: one account's native balance, converted once at spot like account_balances (D-14)",
     ("reconstruction.py", "COALESCE(SUM(t.amount), 0) FROM transactions t"):
         "per-account native ledger and adjustment sums, converted per account per month afterwards (D-14)",
     ("reconstruction.py", "FROM net_worth_corrections"):
@@ -188,7 +190,7 @@ def _seed_flows() -> dict:
             "VALUES ('zz43-Guard', NULL, 'expense', false) RETURNING id")).scalar()
         acc = {
             c: s.execute(text(
-                "INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"),
+                "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                 {"n": f"ZZ43 {c.lower()}", "c": c}).scalar()
             for c in ("IDR", "USD")
         }
@@ -299,7 +301,7 @@ def test_flow_rounds_once_per_aggregate(flow_env):
     s = SessionLocal()
     try:
         acc = s.execute(text(
-            "INSERT INTO accounts (name, type, currency) VALUES ('ZZ43 round usd', 'liquid', 'USD') "
+            "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('ZZ43 round usd', 'liquid', 'USD', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) "
             "RETURNING id")).scalar()
         for _ in range(3):
             s.execute(text(
@@ -410,7 +412,7 @@ def test_money_compare_periods(flow_seed):
 def purchase_seed(flow_seed):
     s = SessionLocal()
     try:
-        pid = s.execute(text("INSERT INTO platforms (name, kind) VALUES ('ZZ43 plat', 'test') RETURNING id")).scalar()
+        pid = s.execute(text("INSERT INTO platforms (name, kind, owner_user_id) VALUES ('ZZ43 plat', 'test', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")).scalar()
         s.execute(text(
             "INSERT INTO portfolio_events (date, ticker, event_type, quantity, price, platform_id) "
             "VALUES (:d, 'ZZ43T', 'buy', 1, 50000, :p)"), {"d": date(1995, 6, 11), "p": pid})
@@ -527,7 +529,7 @@ def test_balances_rate_7_days_old_used(flow_seed, monkeypatch):
 def _seed_platform_position(ticker: str, asset_type: str, qty: str = "40") -> None:
     s = SessionLocal()
     try:
-        pid = s.execute(text("INSERT INTO platforms (name) VALUES ('ZZ43 plat') RETURNING id")).scalar()
+        pid = s.execute(text("INSERT INTO platforms (name, owner_user_id) VALUES ('ZZ43 plat', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id")).scalar()
         s.execute(text(
             "INSERT INTO holdings (ticker, platform_id, quantity, avg_cost, currency, asset_type) "
             "VALUES (:t, :p, :q, 1, 'USD', :a)"), {"t": ticker, "p": pid, "q": qty, "a": asset_type})
@@ -598,7 +600,7 @@ def test_balances_idr_only_no_note(flow_env, monkeypatch):
     _pin(monkeypatch, date(1995, 6, 15))
     s = SessionLocal()
     try:
-        s.execute(text("INSERT INTO accounts (name, type, currency) VALUES ('ZZ43 idr only', 'liquid', 'IDR')"))
+        s.execute(text("INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('ZZ43 idr only', 'liquid', 'IDR', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"))
         s.commit()
     finally:
         s.close()
@@ -672,7 +674,7 @@ def recent_seed(monkeypatch):
         usd_before = int(before_note.split()[1]) if before_note else 0
         for cur, name, amt in (("USD", "ZZ43 rec usd", "-9.99"), ("IDR", "ZZ43 rec idr", "-150000.00")):
             acc = s.execute(text(
-                "INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"),
+                "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
                 {"n": name, "c": cur}).scalar()
             for k in SUB_RATES:
                 d = _sub_day(k)
@@ -868,7 +870,7 @@ def _hist_months() -> int:
 
 def _hist_account(s, name: str, cur: str) -> int:
     return s.execute(text(
-        "INSERT INTO accounts (name, type, currency) VALUES (:n, 'liquid', :c) RETURNING id"),
+        "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES (:n, 'liquid', :c, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)) RETURNING id"),
         {"n": name, "c": cur}).scalar()
 
 
@@ -947,7 +949,8 @@ def test_history_parity_newest_usd_matches_account_balances(history_env, monkeyp
     newest = reconstruction.reconstructed_liquid_by_month(months=1)[-1]["by_account"]
     with engine.connect() as conn:
         rate = fx.spot_stale_ok("USD", conn)[0]
-    native = {"ZZ43 hist usd": newest["ZZ43 hist usd"]}
+        usd_id = conn.execute(text("SELECT id FROM accounts WHERE name = 'ZZ43 hist usd'")).scalar()
+    native = {"ZZ43 hist usd": newest[usd_id]}  # raw by_account is keyed by account id (48-07)
     idr = reconstruction._to_idr_by_account(native, {"ZZ43 hist usd": "USD"}, rate)["ZZ43 hist usd"]
     bal = _row(tools.TOOLS["account_balances"]()["rows"], "ZZ43 hist usd")
     assert idr == Decimal("1782000.00")
@@ -1000,8 +1003,8 @@ def plain_env(monkeypatch):
 
 def _hist_correction(s, label: str, day: date, amount: str) -> None:
     s.execute(text(
-        "INSERT INTO net_worth_corrections (source, orig_account, date, amount) "
-        "VALUES ('corrections_260620', :l, :d, :a)"),
+        "INSERT INTO net_worth_corrections (source, orig_account, date, amount, owner_user_id) "
+        "VALUES ('corrections_260620', :l, :d, :a, (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"),
         {"l": label, "d": day, "a": amount})
 
 

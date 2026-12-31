@@ -136,10 +136,10 @@ def test_snapshot_job_partial_failure_tolerant(db_session, monkeypatch):
     # Make snapshotting the "bad" ticker raise, mirroring a per-holding failure.
     orig_row = portfolio._latest_price
 
-    def flaky(db, ticker):
+    def flaky(db, ticker, owner_user_id):
         if ticker == bad:
             raise RuntimeError("boom")
-        return orig_row(db, ticker)
+        return orig_row(db, ticker, owner_user_id)
 
     monkeypatch.setattr(portfolio, "_latest_price", flaky)
 
@@ -188,6 +188,7 @@ def test_snapshot_job_runs_once_at_boot():
 def test_refresh_today_snapshot_rewrites_changed_position(db_session):
     from backend.models import Holding, PortfolioValueHistory
     from backend.scheduler import refresh_today_snapshot_job
+    from backend.users import admin_user_id
 
     ticker = _random_ticker()
     h = _add_holding(db_session, ticker, quantity=1, avg_cost=100)
@@ -197,7 +198,7 @@ def test_refresh_today_snapshot_rewrites_changed_position(db_session):
     db_session.query(Holding).filter(Holding.id == h.id).update({"quantity": Decimal("3")})
     db_session.commit()
 
-    refresh_today_snapshot_job()   # e.g. after a buy of 2 more
+    refresh_today_snapshot_job(admin_user_id())   # e.g. after a buy of 2 more
 
     db_session.expire_all()
     rows = _history_rows(db_session, ticker)

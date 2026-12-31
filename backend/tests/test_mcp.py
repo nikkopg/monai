@@ -341,3 +341,32 @@ def test_mcp_whole_amount_has_no_trailing_decimal(client, api_key):
         assert res["isError"] is False
         total = res["structuredContent"]["total"]
         assert not (isinstance(total, float) and total.is_integer())
+
+
+async def test_every_mcp_tool_runs_as_admin(monkeypatch):
+    """D-19: every tool monai's MCP server registers runs as the admin whatever user the caller's
+    context holds (FastMCP task contexts do not reliably inherit the request's ContextVars). Each
+    tool is replaced by a zero-argument probe returning the context's user id, so a tool added
+    later without the wrapper is caught by name."""
+    from fastmcp import Client
+
+    from backend import mcp_writes, scope, users
+    from backend.mcp_server import build_mcp
+
+    def probe():
+        return {"uid": scope.CURRENT_USER_ID.get()}
+
+    for name in READ_TOOL_NAMES:
+        monkeypatch.setitem(TOOLS, name, probe)
+    for name in mcp_writes.WRITE_TOOLS:
+        monkeypatch.setitem(mcp_writes.WRITE_TOOLS, name, probe)
+    admin = users.admin_user_id()
+    token = scope.CURRENT_USER_ID.set(admin + 1_000_000)  # a user that is not the admin
+    try:
+        async with Client(build_mcp()) as c:
+            names = {t.name for t in await c.list_tools()}
+            assert names == set(READ_TOOL_NAMES) | set(mcp_writes.WRITE_TOOLS)
+            ran_as = {n: (await c.call_tool(n, {})).structured_content["uid"] for n in sorted(names)}
+    finally:
+        scope.CURRENT_USER_ID.reset(token)
+    assert ran_as == {n: admin for n in names}, f"tools that did not run as the admin: {ran_as}"

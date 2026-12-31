@@ -53,6 +53,15 @@ class TransactionOut(BaseModel):
     amount_idr: MoneyDecimal | None = None
     fx_rate: MoneyDecimal | None = None
     fx_rate_date: _date | None = None
+    # D-16: filled by GET /transactions only; null when the row has no recorded author.
+    created_by: str | None = None
+    # D-11: the proposal creator's username; null for a record that did not come from a proposal.
+    proposed_by: str | None = None
+    # D-19/D-21/D-22: filled by GET /transactions only. A trade's cash leg is labelled and locked
+    # for someone who doesn't own its platform; the ticker, platform and quantity never appear.
+    trade_kind: str | None = None  # "buy", "sell", "coupon" or null
+    trade_locked: bool = False
+    counter_leg_hidden: bool = False  # the other leg of this transfer sits in an account the viewer can't see
 
 
 class AccountOut(BaseModel):
@@ -62,6 +71,43 @@ class AccountOut(BaseModel):
     name: str
     type: str | None
     currency: str | None
+    # Shared-with fields (SHARE-06): defaults fit a freshly created, private account.
+    is_owner: bool = True
+    owner_username: str | None = None
+    member_usernames: list[str] = []
+    inactive_member_usernames: list[str] = []
+
+
+class MemberAdd(BaseModel):
+    user_id: int
+
+
+class MemberOut(BaseModel):
+    id: int
+    username: str
+    is_active: bool = True
+
+
+class MembersOut(BaseModel):
+    owner: MemberOut
+    members: list[MemberOut]
+
+
+class SharePreviewOut(BaseModel):
+    """What sharing or unsharing an account does to the chosen person's net worth (D-14).
+    Only the account's own figures; nothing about the person's other accounts."""
+
+    account_id: int
+    currency: str
+    balance: MoneyDecimal
+    balance_idr: MoneyDecimal | None
+    record_count: int
+    net_worth_change_idr: MoneyDecimal | None
+
+
+class DirectoryUserOut(BaseModel):
+    id: int
+    username: str
 
 
 class CategoryRollupChild(BaseModel):
@@ -159,6 +205,7 @@ class AccountCreate(BaseModel):
     name: str
     type: str | None = None
     currency: str | None = "IDR"
+    opening_balance: MoneyDecimal | None = None  # in the account's own currency
 
 
 class AccountUpdate(BaseModel):
@@ -524,6 +571,7 @@ class NetWorthHistoryResponse(BaseModel):
     honest_months: list[str]
     gap_summary: dict[str, int]
     liquid_drift_estimate: MoneyDecimal | None = None
+    notes: list[str] = []  # D-18: one sentence per account that stopped being shared with the viewer
 
 
 class PriceOverrideRequest(BaseModel):
@@ -748,6 +796,11 @@ class ProposalOut(BaseModel):
     # set: the message's thread and the user request just before it (200 chars).
     thread_id: _uuid.UUID | None = None
     request: str | None = None
+    # Who proposed, who decided and whether the card is shared (D-10). GET /proposals fills
+    # them; decide responses leave the defaults. scope_account_ids itself is never serialized.
+    created_by: str | None = None
+    decided_by: str | None = None
+    shared: bool = False
 
 
 class ProposalApproverOut(ProposalOut):
@@ -789,11 +842,13 @@ _VALID_PRICE_SOURCES = {"coingecko", "yfinance", "manual"}
 class SettingsOut(BaseModel):
     """Effective settings response — built from a plain dict
     (get_effective_settings), never from an ORM row, so no from_attributes.
+
+    llm_model and price_data_source are None for non-admins (D-18).
     """
 
-    llm_model: str
+    llm_model: str | None
     base_currency: str
-    price_data_source: str
+    price_data_source: str | None
 
 
 class SettingsUpdate(BaseModel):

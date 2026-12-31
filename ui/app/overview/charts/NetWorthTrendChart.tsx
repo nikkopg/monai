@@ -128,7 +128,7 @@ export default function NetWorthTrendChart({
   const [hideAmounts] = useHideAmounts();
   const [range, setRange] = useState<Range>("1Y");
   const [mode, setMode] = useState<Mode>("total");
-  const [cache, setCache] = useState<Partial<Record<Range, { rows: NetWorthRow[] }>>>({});
+  const [cache, setCache] = useState<Partial<Record<Range, { rows: NetWorthRow[]; notes: string[] }>>>({});
   const [error, setError] = useState<string | null>(null);
 
   // The Cashflow page has no writes of its own (CSV import lives in Settings),
@@ -143,13 +143,14 @@ export default function NetWorthTrendChart({
           return;
         }
         const data = await res.json();
-        setCache((c) => ({ ...c, [range]: { rows: data.rows } }));
+        setCache((c) => ({ ...c, [range]: { rows: data.rows, notes: data.notes ?? [] } }));
       })
       .catch(() => setError(LOAD_ERROR));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range]);
 
   const rows = cache[range]?.rows;
+  const notes = cache[range]?.notes ?? [];
   const shown = rows ? visibleRows(rows, range) : [];
   const points = toPlotPoints(shown);
   const seam = rows ? seamMonth(rows) : null;
@@ -366,6 +367,23 @@ export default function NetWorthTrendChart({
               </LineChart>
             </ResponsiveContainer>
           </div>
+          {/* Why an account left the trend (it was unshared), as the server worded it. Text only, never a chart marker. */}
+          {notes.length > 0 && (
+            <ul style={{ listStyle: "none", margin: "8px 0 0", padding: 0 }}>
+              {notes.map((n) => (
+                <li
+                  key={n}
+                  style={{
+                    fontSize: "var(--fs-xs, 12px)",
+                    lineHeight: 1.5,
+                    color: hero ? tokens.color.inkTextMuted : tokens.color.muted3,
+                  }}
+                >
+                  {n}
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )}
     </section>

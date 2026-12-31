@@ -13,6 +13,14 @@ import pytest
 from sqlalchemy import text
 
 
+@pytest.fixture(autouse=True)
+def _signed_in(client, user_session):
+    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
+    client.headers.update(user_session)
+    yield
+    client.headers.pop("X-Monai-Session", None)
+
+
 @pytest.fixture(scope="module")
 def db_available():
     from backend.db import engine
@@ -287,9 +295,9 @@ def test_legacy_pending_chat_proposal_confirms_by_token(client, api_key, db_avai
     try:
         db.execute(
             text(
-                "INSERT INTO proposals (id, token, operation, payload, status, expires_at) "
+                "INSERT INTO proposals (id, token, operation, payload, status, expires_at, created_by_user_id) "
                 "VALUES (:i, :t, 'add_transaction', CAST(:p AS jsonb), 'pending', "
-                "now() + interval '15 minutes')"
+                "now() + interval '15 minutes', (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1))"
             ),
             {"i": pid, "t": token, "p": '{"operation": "add_transaction", "rows": []}'},
         )
@@ -364,15 +372,18 @@ def test_approver_approves_every_channel(client, api_key, approver_key, seed, ch
 
 
 def test_approver_approve_applies_effects_once(client, api_key, approver_key, seed, db_session):
-    from backend.models import Transaction
+    from backend.models import Account, Transaction
 
+    acct = Account(name="zz49 approval holder", type="liquid", currency="IDR")  # a record needs a visible account
+    db_session.add(acct)
+    db_session.flush()
     tx = Transaction(
         date=datetime.datetime(2020, 5, 1, 12, 0, 0), amount=-30000, currency="IDR",
-        category="ZZ31Cat", merchant="ZZ31Merchant", is_transfer=False,
+        category="ZZ31Cat", merchant="ZZ31Merchant", is_transfer=False, account_id=acct.id,
     )
     db_session.add(tx)
     db_session.commit()
-    tx_id = tx.id
+    tx_id, acct_id = tx.id, acct.id
     payload = {
         "operation": "edit_transaction",
         "rows": [{
@@ -393,13 +404,16 @@ def test_approver_approve_applies_effects_once(client, api_key, approver_key, se
         ).scalar()
         assert n == 1
         r = client.post(f"/proposals/{pid}/approve", headers=_appr(approver_key))
-        assert (r.status_code, r.json()["detail"]) == (409, "Proposal already confirmed")
+        name = db_session.execute(text("SELECT username FROM users WHERE is_admin ORDER BY id LIMIT 1")).scalar()
+        assert (r.status_code, r.json()) == (
+            409, {"detail": f"Already approved by {name}", "status": "confirmed", "decided_by": name})
     finally:
         db_session.rollback()
         db_session.execute(
             text("DELETE FROM audit_log WHERE entity='transaction' AND entity_id=:i"), {"i": tx_id}
         )
         db_session.execute(text("DELETE FROM transactions WHERE id=:i"), {"i": tx_id})
+        db_session.execute(text("DELETE FROM accounts WHERE id=:i"), {"i": acct_id})
         db_session.commit()
 
 
@@ -593,3 +607,37 @@ def test_transition_is_the_only_status_writer_and_allows_superseded():
                 sqls.append((f.name, n))
     assert assigns == [("proposals.py", "proposal.status = new_status")]
     assert [f for f, _ in sqls] == ["proposals.py"]
+
+
+# --- Phase 50 apply-time re-check of the touched accounts (INBX-03) ----------------------------
+
+from backend.tests.test_proposal_skip import acct  # noqa: E402,F401  (fixture: a synthetic account and proposal factory)
+
+LOST_ACCESS = "You no longer have access to an account this change touches. Nothing was changed."
+
+
+def _set_scope(db, pid, ids: str):
+    db.execute(text("UPDATE proposals SET scope_account_ids = CAST(:s AS integer[]) WHERE id = :i"),
+               {"s": ids, "i": pid})
+    db.commit()
+
+
+def test_empty_scope_still_approves(client, approver_key, db_session, acct):
+    """A proposal made before this phase has no stored scope and approves as before."""
+    pid = acct([acct.row(0)])
+    _set_scope(db_session, pid, "{}")
+    r = client.post(f"/proposals/{pid}/approve", headers=_appr(approver_key))
+    assert r.status_code == 200, r.text
+
+
+def test_changed_scope_refuses(client, approver_key, db_session, acct):
+    """A stored scope that differs from what the approver resolves now is refused and nothing is written."""
+    pid = acct([acct.row(0)])
+    aid = db_session.execute(text("SELECT id FROM accounts WHERE name = :n"), {"n": acct.name}).scalar()
+    _set_scope(db_session, pid, "{%d}" % (aid + 1_000_000))
+    before = db_session.execute(text("SELECT count(*) FROM transactions")).scalar()
+    r = client.post(f"/proposals/{pid}/approve", headers=_appr(approver_key))
+    assert (r.status_code, r.json()["detail"]) == (422, LOST_ACCESS), r.text
+    db_session.expire_all()
+    assert db_session.execute(text("SELECT status FROM proposals WHERE id = :i"), {"i": pid}).scalar() == "pending"
+    assert db_session.execute(text("SELECT count(*) FROM transactions")).scalar() == before

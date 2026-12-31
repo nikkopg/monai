@@ -101,14 +101,23 @@ def seeded(scratch_head):
     return ids
 
 
+def _own(c) -> tuple[str, str]:
+    """Owner column and value for raw inserts: _seed also runs at revisions before 026 (no owner column)."""
+    has = c.execute(text(
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_name = 'platforms' AND column_name = 'owner_user_id'")).scalar()
+    return (", owner_user_id", ", (SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1)") if has else ("", "")
+
+
 def _seed(eng) -> dict:
     ids: dict = {}
     with eng.begin() as c:
+        oc, ov = _own(c)
         def q(sql, **p):
             return c.execute(text(sql), p).scalar()
 
-        plat = q("INSERT INTO platforms (name, kind) VALUES ('zzcz-plat', 'exchange') RETURNING id")
-        acct = q("INSERT INTO accounts (name, type, currency) VALUES ('zzcz-acc', 'liquid', 'IDR') RETURNING id")
+        plat = q(f"INSERT INTO platforms (name, kind{oc}) VALUES ('zzcz-plat', 'exchange'{ov}) RETURNING id")
+        acct = q(f"INSERT INTO accounts (name, type, currency{oc}) VALUES ('zzcz-acc', 'liquid', 'IDR'{ov}) RETURNING id")
         ids["plat"] = plat
 
         def holding(letter, ticker, qty, avg="0", ccy="IDR", asset_type=None):
@@ -172,8 +181,8 @@ def _seed(eng) -> dict:
         ev("ZZCZI", "sell", "2", "60", "2026-01-12")
 
         c.execute(text(
-            "INSERT INTO portfolio_value_history (snapshot_date, ticker, quantity, market_value, cost_basis, currency, platform_id) "
-            "VALUES (:d, 'ZZCZI', 3, 150, 150, 'IDR', :p)"), {"d": FLOOR, "p": plat})
+            f"INSERT INTO portfolio_value_history (snapshot_date, ticker, quantity, market_value, cost_basis, currency, platform_id{oc}) "
+            f"VALUES (:d, 'ZZCZI', 3, 150, 150, 'IDR', :p{ov})"), {"d": FLOOR, "p": plat})
     return ids
 
 
@@ -256,7 +265,8 @@ def test_022_keeps_every_value():
     with _Scratch("r022", REV_021) as s:
         _seed(s.engine)
         with s.engine.begin() as c:
-            c.execute(text("INSERT INTO platforms (name, kind) VALUES ('zzcz-other', 'broker')"))
+            oc, ov = _own(c)
+            c.execute(text(f"INSERT INTO platforms (name, kind{oc}) VALUES ('zzcz-other', 'broker'{ov})"))
         before = _dump(s.engine)
         with s.engine.connect() as c:
             prices = {r[0]: r[1] for r in c.execute(text("SELECT id, price FROM portfolio_events"))}

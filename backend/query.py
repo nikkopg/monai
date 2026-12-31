@@ -42,7 +42,7 @@ from typing import Any
 
 import anyio
 
-from backend import sources
+from backend import config, scope, sources
 from backend.config import configure_llm
 from backend.tools import PERIODS
 
@@ -477,6 +477,7 @@ class Run:
     pump: asyncio.Task | None = None  # strong ref: asyncio keeps only weak ones (Pitfall 2)
     # Set by chat_service.start_turn; None for thread-less runs (D-11).
     thread_id: uuid.UUID | None = None
+    user_id: int | None = None  # the owner: find_run matches it, so a run id is no capability (D-13)
     user_message_id: uuid.UUID | None = None
     assistant_message_id: uuid.UUID | None = None
     user_seq: int | None = None
@@ -974,21 +975,32 @@ _LAST: dict[str, Run] = {}  # last-finished run per key, kept until the next sta
 _LAST_MAX = 20
 
 
+class RunCapReached(Exception):
+    """The server already runs config.MAX_ACTIVE_RUNS chats (D-15); the route answers 503."""
+
+
 def start_run(key: str) -> Run | None:
-    """Register a new run for `key`; None when one is already active (D-05)."""
+    """Register a new run for `key`; None when one is already active (D-05).
+
+    The per-thread rule is checked first, so a busy thread reads 409 even at the cap.
+    Raises RunCapReached at the global cap (D-15).
+    """
     if key in _ACTIVE:
         return None
-    run = Run(key=key)
+    if len(_ACTIVE) >= config.MAX_ACTIVE_RUNS:
+        raise RunCapReached
+    run = Run(key=key, user_id=scope.current_user_id())  # raises with no user in context
     _ACTIVE[key] = run
     _LAST.pop(key, None)
     return run
 
 
 def find_run(run_id: str) -> Run | None:
-    """The active or last-finished run with this id, else None."""
+    """The caller's active or last-finished run with this id, else None (a foreign run is None)."""
+    uid = scope.current_user_id()
     for registry in (_ACTIVE, _LAST):
         for run in registry.values():
-            if run.id == run_id:
+            if run.id == run_id and run.user_id == uid:
                 return run
     return None
 

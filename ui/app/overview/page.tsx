@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { tokens, card, notice } from "../styles";
+import { tokens, card, notice, btnDark } from "../styles";
 import Pills from "../components/Pills";
 import RollingNumber from "../components/RollingNumber";
 import { HideAmountsButton } from "../components/HideAmounts";
@@ -13,6 +15,8 @@ import Skeleton, { Bone, DrawLine } from "../components/Skeleton";
 import HoldingsCard from "./HoldingsCard";
 import type { AccountBalance, InvestmentGroup } from "./holdings";
 import { fmtAmount, fmtAmountSigned } from "../lib/money";
+import { loadSetup, type Setup } from "../lib/setup";
+import { sectionTitle } from "../investments/sectionStyles";
 import {
   PERIOD_KINDS,
   changeBadge,
@@ -64,6 +68,8 @@ type NetWorth = {
   notice?: string | null;
   fx_note?: string | null;
 };
+
+const SETUP_STEPS = ["step 1 of 3, your accounts", "step 2 of 3, your investments", "step 3 of 3, your first chat"];
 
 // ---------------------------------------------------------------------------
 // Cashflow page — v1.1 "paper" redesign of the Phase 4 dashboard. Read-only
@@ -184,6 +190,22 @@ export default function OverviewPage() {
     loadNetWorth();
   }, []);
 
+  // A new person is sent to setup; one who put it off gets the card (D-06, D-07). The page never
+  // waits for this, and an answer that lands after leaving Overview does nothing.
+  const router = useRouter();
+  const [putOff, setPutOff] = useState<Setup | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadSetup().then((s) => {
+      if (!live || !s || s.done) return;
+      if (s.deferred) setPutOff(s);
+      else router.replace("/welcome");
+    });
+    return () => {
+      live = false;
+    };
+  }, [router]);
+
   useEffect(() => {
     loadSummary(frame, offset, kind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -229,6 +251,23 @@ export default function OverviewPage() {
           </h1>
         </div>
       </div>
+
+      {putOff && (
+        <div data-testid="finish-setup-card" style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16 }}>
+          <div>
+            <h2 style={{ ...sectionTitle, marginBottom: 4 }}>Finish setting up monai</h2>
+            <p style={{ margin: 0, fontSize: "var(--fs-body, 14px)", color: tokens.color.muted3, lineHeight: 1.5 }}>
+              You stopped at {SETUP_STEPS[(putOff.step ?? 1) - 1]}.
+            </p>
+          </div>
+          <Link
+            href="/welcome"
+            style={{ ...btnDark, display: "inline-flex", alignItems: "center", minHeight: 44, boxSizing: "border-box", marginLeft: "auto", textDecoration: "none" }}
+          >
+            Finish setup
+          </Link>
+        </div>
+      )}
 
       {summaryError && (
         <div style={{ ...card, color: tokens.color.terracotta }}>

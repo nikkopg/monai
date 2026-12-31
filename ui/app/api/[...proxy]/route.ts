@@ -5,6 +5,12 @@
  * MONAI_API_KEY header server-side. The key is read from process.env
  * on the server — it never reaches the browser JS bundle (D-07, T-01-06).
  *
+ * Session gate (Phase 46): a request without a well-shaped monai_session cookie
+ * gets 401 before any key is added; otherwise the cookie's token goes upstream
+ * as X-Monai-Session and the backend decides who the caller is. The sign-in and
+ * reset routes (auth/login, auth/reset, auth/reset/check) answer 404 here: only
+ * the Next route handlers reach them, server to server.
+ *
  * The approver key (MONAI_APPROVER_KEY) is also read server-side per request
  * and attached ONLY to the four allowlisted shapes (inbox list, approve,
  * reject, row skip; see lib/approverAllowlist.ts). Any client-supplied copy is
@@ -27,12 +33,13 @@
 export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
-import { basicDenial, checkGateEnv } from "../../lib/basicAuth";
 import { buildForwardHeaders, extOriginAllowed, uploadOriginAllowed } from "../../lib/approverAllowlist";
 import { isNullBodyStatus, isStreamPath } from "../../lib/proxyStream";
+import { sessionFromCookieHeader } from "../../lib/session";
 
 const BACKEND = process.env.MONAI_API || "http://127.0.0.1:8001";
 const API_KEY = process.env.MONAI_API_KEY || "";
+const SERVER_ONLY = new Set(["auth/login", "auth/reset", "auth/reset/check", "auth/invite", "auth/invite/check"]);
 
 /**
  * Forward a Next.js request to the FastAPI backend with the injected API key.
@@ -44,16 +51,24 @@ async function forwardRequest(
   req: NextRequest,
   segments: string[]
 ): Promise<NextResponse> {
-  // Same Basic-or-cookie verdict as middleware.ts, re-checked here so the key is never
-  // injected without credentials even if the middleware is bypassed
-  // (CVE-2025-29927, 40.1 CR-01).
-  const denial = basicDenial(await checkGateEnv(req));
-  if (denial) return new NextResponse(denial.body, denial.init);
+  // Same cookie-shape check as middleware.ts, re-checked here so the key is never
+  // injected for a caller without a session even if the middleware is bypassed
+  // (CVE-2025-29927). A key-only backend request is the admin, so this comes first.
+  // Gate on the exact token buildForwardHeaders forwards: Next's req.cookies decodes
+  // and keeps the last duplicate, so it could pass a request that then went key-only.
+  if (!sessionFromCookieHeader(req.headers.get("cookie"))) {
+    return NextResponse.json({ detail: "Not signed in" }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
 
   // Reconstruct target URL: backend + path segments + original query string
   const path = segments.join("/");
+  // Server-to-server only: the Next route handlers call these, so a browser can
+  // never choose its own client_ip for the sign-in throttle.
+  if (SERVER_ONLY.has(path)) return NextResponse.json({ detail: "Not found" }, { status: 404 });
   const search = req.nextUrl.search;
-  const targetUrl = `${BACKEND}/${path}${search}`;
+  // Segments arrive decoded once and the backend decodes again, so re-encode them:
+  // the backend must route on exactly the `path` checked here (T-46-25).
+  const targetUrl = `${BACKEND}/${segments.map(encodeURIComponent).join("/")}${search}`;
 
   // Determine if this is the SSE streaming endpoint BEFORE reading body or
   // touching arrayBuffer — the isStream flag gates which response path we take.
