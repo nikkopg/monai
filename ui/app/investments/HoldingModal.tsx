@@ -387,7 +387,7 @@ export default function HoldingModal({
       }
     } catch (e) {
       setError(
-        `Couldn't ${isFunded ? `log funded ${eventType}` : "log event"}: ${
+        `Couldn't ${isEdit ? "update event" : isFunded ? `log funded ${eventType}` : "log event"}: ${
           e instanceof Error ? e.message : "Network error"
         }. Nothing was changed.`
       );
