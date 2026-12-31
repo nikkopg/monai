@@ -61,14 +61,14 @@ test.describe("parseExt", () => {
 
 test.describe("unpinned", () => {
   test("pinned versions", () => {
-    expect(unpinned("npx", ["-y", "@example/notes-mcp@1.2.3"])).toBeNull();
-    expect(unpinned("uvx", ["mcp-server-example==1.2.3"])).toBeNull();
+    expect(unpinned(["-y", "@example/notes-mcp@1.2.3"])).toBeNull();
+    expect(unpinned(["mcp-server-example==1.2.3"])).toBeNull();
   });
   test("unpinned versions return the package", () => {
-    expect(unpinned("npx", ["@example/notes-mcp"])).toBe("@example/notes-mcp");
-    expect(unpinned("npx", ["@example/notes-mcp@latest"])).toBe("@example/notes-mcp@latest");
-    expect(unpinned("npx", ["notes-mcp@^1.2.0"])).toBe("notes-mcp@^1.2.0");
-    expect(unpinned("uvx", ["mcp-server-example"])).toBe("mcp-server-example");
+    expect(unpinned(["@example/notes-mcp"])).toBe("@example/notes-mcp");
+    expect(unpinned(["@example/notes-mcp@latest"])).toBe("@example/notes-mcp@latest");
+    expect(unpinned(["notes-mcp@^1.2.0"])).toBe("notes-mcp@^1.2.0");
+    expect(unpinned(["mcp-server-example"])).toBe("mcp-server-example");
   });
 });
 

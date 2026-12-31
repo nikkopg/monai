@@ -50,8 +50,7 @@ export const isExt = (name: string): boolean => parseExt(name) !== null;
  * is the first argument that does not start with "-". Pinned means `name@<digit>`
  * (the "@" after index 0 for a scoped package) or `name==<digit>`.
  */
-export function unpinned(command: string, args: string[]): string | null {
-  void command;
+export function unpinned(args: string[]): string | null {
   const pkg = args.find((a) => !a.startsWith("-"));
   if (pkg === undefined) return null;
   const at = pkg.lastIndexOf("@");

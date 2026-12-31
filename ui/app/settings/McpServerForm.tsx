@@ -38,8 +38,8 @@ const toRows = (s: McpSecret[]): Row[] => s.map((x) => ({ name: x.name, value: x
 const lines = (t: string) => t.split("\n").map((s) => s.replace(/\r$/, "")).filter((s) => s !== "");
 
 /** Warning shown while the package argument has no pinned version (never blocks). */
-export function UnpinnedWarning({ command, args, live }: { command: string; args: string[]; live?: boolean }) {
-  const pkg = unpinned(command, args);
+export function UnpinnedWarning({ args, live }: { args: string[]; live?: boolean }) {
+  const pkg = unpinned(args);
   const box =
     pkg === null ? null : (
       <div data-testid="mcp-unpinned" style={{ ...warmBox, padding: "8px 12px" }}>
@@ -114,7 +114,7 @@ function SecretRows(props: {
 export default function McpServerForm(props: {
   /** null = add. */
   server: McpServer | null;
-  onSaved: (slug: string, added: boolean) => void;
+  onSaved: (slug: string) => void;
   onClose: () => void;
 }) {
   const { server, onSaved, onClose } = props;
@@ -176,7 +176,7 @@ export default function McpServerForm(props: {
     }
     setBusy(false);
     if (fail) setError(`Couldn't save ${name || "the server"}: ${fail}. Nothing was changed.`);
-    else onSaved(name, !editing);
+    else onSaved(name);
   }
 
   const field = (id: string, text: string, node: React.ReactNode, hintText?: string) => (
@@ -325,7 +325,7 @@ export default function McpServerForm(props: {
             />,
             "One argument per line, passed as they are with no shell. monai adds -y for npx.",
           )}
-          <UnpinnedWarning command={command} args={args} live />
+          <UnpinnedWarning args={args} live />
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={fieldLabel}>Environment</div>
             <SecretRows rows={env} onChange={setEnv} noun="variable" nameLabel="Variable name" addLabel="Add variable" />
