@@ -12,7 +12,8 @@ sit inside the bank account's ledger. A row-by-row reconciliation proved they ar
 absent from the live database. Implementing that formula would subtract
 money out of the bank ledger that was never there (D-04). The three replacement
 invariants (D-05) — additive restoration, transfer-pair closure, and anchor
-parity — are the real substance of this phase and are enforced by test in
+parity — are the real substance of this phase. Migration `014` checks the
+pair closure itself; the other two are enforced by test in
 `backend/tests_live_audit/test_reconstruction.py`, never eyeballed.
 
 Each month's liquid point is the plain per-account sum of that month's

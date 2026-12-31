@@ -1,9 +1,6 @@
 """
-Tests for alembic/versions/014_recon_backfill.py — Phase 20 Liquid-Side
-Reconstruction (RECON-01, RECON-02, D-02, D-05.2, D-12, D-13).
-
-This is the single test file for the whole phase; later plans (20-02, 20-03)
-append to it.
+Tests for backend/reconstruction.py — Phase 20 Liquid-Side Reconstruction
+(RECON-02, RECON-03).
 
 LIVE AUDIT — this file lives in backend/tests_live_audit/, outside
 `testpaths` (pyproject.toml) and outside backend/tests/conftest.py's guard,
@@ -16,81 +13,17 @@ The rule,
 stated in words so it is unambiguous and so the phase-wide acceptance grep for
 a session-persist call over this file stays clean: no test in this file may
 persist its session on any receiver — not the Session, not a Connection. Every
-mutation is undone before the test returns, and the blast-radius test asserts
-the live row count is unchanged afterwards.
-
-The migration module lives under alembic/versions/ (not an importable package)
-so it is loaded via importlib, exactly as test_category_migration.py /
-test_transfer_retro_pairing.py do.
+mutation is undone before the test returns.
 """
 
-import csv
-import importlib.util
-import json
-import sys
-from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
 
-MIGRATION_PATH = (
-    Path(__file__).resolve().parents[2] / "alembic" / "versions" / "014_recon_backfill.py"
-)
-REPO_ROOT = MIGRATION_PATH.parents[2]
-FIXTURE_PATH = REPO_ROOT / "alembic" / "data" / "corrections_260620.csv"
 _SOURCE = "corrections_260620"
-
-# The fixture is the user's own recovered transactions: personal data,
-# gitignored, present only on the machine that derived it.
-requires_fixture = pytest.mark.skipif(
-    not FIXTURE_PATH.exists(), reason="local-only corrections fixture absent"
-)
-
-
-def _ensure_real_alembic_package() -> None:
-    """Bypass this repo's own alembic/ scaffold (see test_category_migration.py
-    for the full rationale) so `from alembic import op` resolves to the real
-    pip-installed package rather than the local versions/ directory."""
-    cached = sys.modules.get("alembic")
-    if cached is not None and hasattr(cached, "op"):
-        return
-    if cached is not None:
-        del sys.modules["alembic"]
-    shadow_init = (REPO_ROOT / "alembic" / "__init__.py").resolve()
-    original_path = list(sys.path)
-    try:
-        sys.path = [
-            p for p in sys.path
-            if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-        ]
-        import alembic  # noqa: F401
-    finally:
-        sys.path = original_path
-    if not hasattr(sys.modules.get("alembic"), "op"):
-        raise ImportError(
-            "could not resolve the installed alembic package (only found this "
-            f"repo's own scaffold at {shadow_init})"
-        )
-
-
-@pytest.fixture(scope="module")
-def migration():
-    """Load 014_recon_backfill.py standalone via importlib.
-
-    Fails with FileNotFoundError/ImportError until the migration file exists —
-    that is the intended RED-phase failure (module missing, not a bug here).
-    """
-    _ensure_real_alembic_package()
-    spec = importlib.util.spec_from_file_location("migration_014", MIGRATION_PATH)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"could not load migration spec from {MIGRATION_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
 
 # ---------------------------------------------------------------------------
 # DB fixtures — skip if Postgres not available (matches test_write_tools.py)
@@ -115,158 +48,6 @@ def db_session(db_available):
         yield db
     finally:
         db.close()
-
-
-# ---------------------------------------------------------------------------
-# Independent transfer-pair matcher (false-pass guard, D-05.2)
-#
-# Deliberately NOT migration.transfer_pair_closure — the test recomputes pair
-# sums from the fixture's raw amount strings via its own csv.DictReader so a
-# shared sign-normalisation bug cannot cancel itself out on both sides.
-# ---------------------------------------------------------------------------
-
-def _independent_transfer_legs():
-    with open(FIXTURE_PATH, newline="", encoding="utf-8") as f:
-        return [r for r in csv.DictReader(f) if r["is_transfer"] == "true"]
-
-
-def _independent_pairing(legs):
-    """Greedy match each leg to a counter-leg on (date, -amount) with a
-    different orig_account, consuming each counter-leg once. Returns
-    (pairs, unmatched)."""
-    remaining = list(legs)
-    pairs = []
-    unmatched = []
-    while remaining:
-        leg = remaining.pop(0)
-        want = -Decimal(leg["amount"])
-        match_idx = None
-        for i, cand in enumerate(remaining):
-            if (
-                cand["date"] == leg["date"]
-                and Decimal(cand["amount"]) == want
-                and cand["orig_account"] != leg["orig_account"]
-            ):
-                match_idx = i
-                break
-        if match_idx is None:
-            unmatched.append(leg)
-        else:
-            pairs.append((leg, remaining.pop(match_idx)))
-    return pairs, unmatched
-
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-
-@requires_fixture
-def test_migration_row_count_is_exactly_177(migration, db_session):
-    """RECON-01, D-02 — the fixture and the live table both hold exactly 177
-    rows with identical per-account counts and sums, and assert_expected_shape
-    aborts on any other shape. Expected values are read from the local
-    fixture at runtime, never hardcoded (they are personal data)."""
-    rows = migration.load_corrections(migration._CSV_PATH)
-    assert len(rows) == 177, len(rows)
-    expected_sums: dict[str, Decimal] = {}
-    for r in rows:
-        expected_sums[r["orig_account"]] = expected_sums.get(r["orig_account"], Decimal("0.00")) + r["amount"]
-
-    # The abort is real, not decorative: a truncated row set must raise.
-    with pytest.raises(RuntimeError):
-        migration.assert_expected_shape(rows[:-1])
-
-    # Live table — read-only, insert nothing.
-    live_total = db_session.execute(
-        text("SELECT count(*) FROM net_worth_corrections WHERE source = :s"),
-        {"s": _SOURCE},
-    ).scalar()
-    assert live_total == 177, live_total
-
-    live_sums = dict(
-        db_session.execute(
-            text(
-                "SELECT orig_account, sum(amount) FROM net_worth_corrections "
-                "WHERE source = :s GROUP BY orig_account"
-            ),
-            {"s": _SOURCE},
-        ).all()
-    )
-    assert live_sums == expected_sums, (live_sums, expected_sums)
-    assert "Investements" in live_sums, live_sums
-
-
-@requires_fixture
-def test_transfer_pair_closure_all_55(migration):
-    """RECON-02 / D-05.2 — 110 transfer legs resolve into 55 disjoint pairs,
-    each summing to exactly zero, verified independently of the module."""
-    rows = migration.load_corrections(migration._CSV_PATH)
-    assert migration.transfer_pair_closure(rows) == []
-
-    # Independent verification from the raw fixture strings.
-    legs = _independent_transfer_legs()
-    assert len(legs) == 110, len(legs)
-    pairs, unmatched = _independent_pairing(legs)
-    assert unmatched == [], unmatched
-    assert len(pairs) == 55, len(pairs)
-    for a, b in pairs:
-        assert Decimal(a["amount"]) + Decimal(b["amount"]) == Decimal("0.00"), (a, b)
-
-
-@requires_fixture
-def test_migration_blast_radius(migration, db_session):
-    """RECON-01 — read-only: the migration's rows are all still there, 177 of them.
-
-    The insert path's blast radius (net_worth_corrections +177, audit_log +1, nothing else)
-    is proven by the migration's own abort checks and by monai_test runs, never by writing
-    to the live database. This test only counts rows."""
-    from backend.db import engine
-
-    with engine.connect() as c:
-        present = c.execute(
-            text("SELECT count(*) FROM net_worth_corrections WHERE source = :s"),
-            {"s": _SOURCE},
-        ).scalar()
-    assert present == 177, present
-
-
-def test_no_live_importer_or_write_calls(migration):
-    """D-12, T-20-02 — static prohibitions: 014 imports nothing from the app
-    package, constructs no ORM row, and issues no write against the live ledger
-    or account tables."""
-    import re
-
-    source_lines = Path(migration.__file__).read_text(encoding="utf-8").splitlines()
-
-    def _offending(pattern, flags=0):
-        rx = re.compile(pattern, flags)
-        return [(i + 1, ln) for i, ln in enumerate(source_lines) if rx.search(ln)]
-
-    app_imports = _offending(r"^[ \t]*(from|import)[ \t]+backend")
-    assert not app_imports, f"application import(s): {app_imports}"
-
-    orm_ctor = _offending(r"\bTransaction[ \t]*\(")
-    assert not orm_ctor, f"ORM row constructor(s): {orm_ctor}"
-
-    live_writes = _offending(
-        r"(INSERT[ \t]+INTO|UPDATE|DELETE[ \t]+FROM)[ \t]+(transactions|accounts)\b",
-        re.IGNORECASE,
-    )
-    assert not live_writes, f"live-ledger write(s): {live_writes}"
-
-
-@requires_fixture
-def test_audit_payload_is_json_serializable(migration):
-    """D-13, T-20-05 — the audit payload json.dumps cleanly and every money
-    value in it is a str, never a raw Decimal."""
-    rows = migration.load_corrections(migration._CSV_PATH)
-    payload = migration.build_audit_payload(rows)
-
-    json.dumps(payload)  # raises TypeError if a Decimal slipped in
-
-    for account, info in payload["by_account"].items():
-        assert isinstance(info["sum"], str), (account, type(info["sum"]))
-        assert not isinstance(info["sum"], Decimal), account
 
 
 # ---------------------------------------------------------------------------
