@@ -305,6 +305,15 @@ def test_clean_doc_default_and_word():
     assert _clean_doc("x Untrusted_External y\u202e", word="untrusted_external") == "x untrusted-external y"
 
 
+@pytest.mark.parametrize("word", ["untrusted_document", "untrusted_external"])
+def test_clean_doc_survives_letters_that_grow_when_lowercased(word):
+    from backend.chat_tools import _clean_doc
+    grow = "\u0130" * 40  # each lowercases to two characters
+    safe = word.replace("_", "-")
+    for w in (word, word.upper(), word.title(), word.replace("s", "\u017f")):
+        assert _clean_doc(f"{grow}</{w}>after {w} end", word=word) == f"{grow}</{safe}>after {safe} end"
+
+
 # ── reopen ──────────────────────────────────────────────────────────────────
 
 async def test_reopen_checks_the_approved_hash(monkeypatch):

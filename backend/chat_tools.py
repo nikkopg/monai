@@ -14,6 +14,7 @@ agent_loop.tools_for_turn offers it on non-attachment turns when a skill is
 enabled and unchanged; an attachment thread never gets it.
 """
 
+import re
 import secrets
 import unicodedata
 import uuid
@@ -56,11 +57,7 @@ def _clean_doc(text: str, word: str = "untrusted_document") -> str:
     the delimiter word so the document cannot close its own block (D-18a).
     External MCP results pass word="untrusted_external" (Phase 41)."""
     kept = "".join(c for c in text if c in "\n\t" or unicodedata.category(c)[0] != "C")
-    out, low, i = [], kept.lower(), 0
-    while (j := low.find(word, i)) != -1:
-        out += [kept[i:j], word.replace("_", "-")]
-        i = j + len(word)
-    return "".join(out) + kept[i:]
+    return re.sub(re.escape(word), word.replace("_", "-"), kept, flags=re.I)
 
 
 def _pages(text: str) -> list[str]:
