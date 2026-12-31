@@ -5,6 +5,7 @@
 // .inv-row / .plat-row, whose phone layout places children by index).
 
 import { tokens, card } from "../styles";
+import { fmtPlain } from "../lib/api";
 import {
   fmtDayMonth,
   fmtDayMonthYear,
@@ -13,8 +14,6 @@ import {
   type BondInfo,
   type CouponEvent,
 } from "../lib/bond";
-
-const fmtPlain = (n: number) => new Intl.NumberFormat("en-US").format(Math.round(n));
 
 const xs = "var(--fs-xs, 12px)";
 
@@ -34,8 +33,8 @@ const muted: React.CSSProperties = {
   whiteSpace: "normal",
 };
 
-export function BondLine({ bond }: { bond: BondInfo }) {
-  const hasTerms = bond.rate != null;
+export function BondLine({ bond }: { bond: BondInfo | null }) {
+  const hasTerms = bond?.rate != null;
   return (
     <>
       <span style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 2 }}>

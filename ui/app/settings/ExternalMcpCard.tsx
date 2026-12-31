@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { send } from "../lib/api";
 import { tokens, card, dangerBtn } from "../styles";
-import Skeleton, { Bone } from "../components/Skeleton";
+import ListState from "./ListState";
 import McpServerForm, { UnpinnedWarning } from "./McpServerForm";
 import McpToolReview from "./McpToolReview";
 import {
@@ -20,7 +21,6 @@ import {
   warmBox,
   errDetail,
   serverUrl,
-  putJson,
 } from "./mcpShared";
 
 // ---------------------------------------------------------------------------
@@ -102,13 +102,7 @@ export default function ExternalMcpCard() {
   async function disable(s: McpServer) {
     setDisabling(s.slug);
     setRowErr((e) => ({ ...e, [s.slug]: "" }));
-    let fail = "";
-    try {
-      const r = await putJson(`${serverUrl(s.id)}/enabled`, { enabled: false });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(`${serverUrl(s.id)}/enabled`, "PUT", { enabled: false });
     if (fail) {
       setRowErr((e) => ({ ...e, [s.slug]: `Couldn't disable ${s.slug}: ${fail}. Nothing was changed.` }));
     } else {
@@ -123,13 +117,7 @@ export default function ExternalMcpCard() {
   async function remove(s: McpServer) {
     setDeleting(true);
     setDeleteErr("");
-    let fail = "";
-    try {
-      const r = await fetch(serverUrl(s.id), { method: "DELETE" });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(serverUrl(s.id), "DELETE");
     setDeleting(false);
     if (fail) {
       setDeleteErr(`Couldn't delete ${s.slug}: ${fail}. Nothing was changed.`);
@@ -380,19 +368,14 @@ export default function ExternalMcpCard() {
         />
       )}
       <div aria-busy={rows === null && listError === null}>
-        {listError !== null ? (
-          <div role="alert" data-testid="mcp-load-error" style={{ ...errText, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-            <span>{`Couldn't load servers: ${listError}. Check the backend is running, then try again.`}</span>
-            <button type="button" style={rowBtn} className="coarse-tap" data-testid="mcp-list-retry" onClick={() => void loadList()}>
-              Try again
-            </button>
-          </div>
-        ) : rows === null ? (
-          <Skeleton label="Loading servers" style={{ display: "grid", gap: 10 }}>
-            <Bone w="70%" h={14} />
-            <Bone w="55%" h={14} />
-            <Bone w="62%" h={14} />
-          </Skeleton>
+        {listError !== null || rows === null ? (
+          <ListState
+            error={listError === null ? null : `Couldn't load servers: ${listError}. Check the backend is running, then try again.`}
+            label="Loading servers"
+            onRetry={() => void loadList()}
+            testId="mcp-load-error"
+            retryTestId="mcp-list-retry"
+          />
         ) : rows.length === 0 ? (
           <div data-testid="mcp-empty">
             <div style={{ ...body14, fontWeight: 600, color: tokens.color.ink }}>No external servers yet.</div>

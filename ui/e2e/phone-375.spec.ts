@@ -494,7 +494,7 @@ async function mockSettings(page: Page) {
   await page.route(
     "**/api/settings",
     get({
-      llm_model: "zz-model", base_currency: "IDR", price_data_source: "coingecko",
+      llm_model: "zz-model",
     }),
   );
 }
@@ -811,13 +811,15 @@ test.describe("D2 dock clearance (261115-s37)", () => {
 // one desktop size (xs 12, body 14, h3 15, pill 13), so the stray 11 and 13px move.
 // 261121-m17: Records gains the 14px "Select" button.
 // 261121-m17: Inbox gains the 12px expiry line and the visible "Proposed · not saved yet" caption.
+// 2026-12-31: Settings loses the base currency and price source fields and their Save button;
+// the platform tabs became the shared pills.
 const S0: Record<string, { hist: Record<string, number>; spot: DesktopSpot } | undefined> = {
   investments: { hist: {"12px": 18, "13px": 11, "14px": 22, "15px": 2, "16px": 3, "17px": 1, "40px": 1, "52px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "0px"}, "pillH": 32} }, // pii-ok synthetic
-  platform: { hist: {"12px": 15, "13px": 2, "14px": 17, "28px": 3, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": null, "pillH": null} }, // pii-ok synthetic
+  platform: { hist: {"12px": 15, "13px": 2, "14px": 17, "28px": 3, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": null, "pillH": 32} }, // pii-ok synthetic
   records: { hist: {"12px": 7, "14px": 18, "16px": 3, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic
   inbox: { hist: {"12px": 17, "14px": 17, "20px": 2, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "0px"}, "pillH": null} }, // pii-ok synthetic; 12px 20→17 in 261121-q4n (one status line per card, code note moved to the intro)
   chat: { hist: {"12px": 6, "14px": 11, "15px": 2, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": null, "pillH": null} }, // pii-ok synthetic
-  settings: { hist: {"12px": 15, "13px": 1, "13.3333px": 1, "14px": 38, "15px": 9, "16px": 5, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic // 261122-rmp: provider pills and API Keys card removed; 46-07 adds the Password card (12px +4, 14px +2, 16px +4); the card starts collapsed, so its fields are not counted (12px -4, 16px -3); 51-07 People card and 51-08 Activity card and SET-03 notice (12px +1, 14px +7, 15px +2); 51-09 hide-amounts row (12px +1, 14px +1)
+  settings: { hist: {"12px": 13, "13px": 1, "13.3333px": 1, "14px": 35, "15px": 9, "16px": 5, "40px": 1}, spot: {"framePad": "28px", "panelRadius": "22px", "panelBorder": "1px", "card": {"pad": "22px 24px", "radius": "18px", "mb": "18px"}, "pillH": null} }, // pii-ok synthetic // 261122-rmp: provider pills and API Keys card removed; 46-07 adds the Password card (12px +4, 14px +2, 16px +4); the card starts collapsed, so its fields are not counted (12px -4, 16px -3); 51-07 People card and 51-08 Activity card and SET-03 notice (12px +1, 14px +7, 15px +2); 51-09 hide-amounts row (12px +1, 14px +1)
 };
 
 async function expectDesktopUnchanged(page: Page, key: string) {
@@ -1076,7 +1078,7 @@ test.describe("S1 phone type scale (261116-s7w)", () => {
     const controls = await main
       .locator("input:not([type=checkbox]):not([type=radio]):not([type=hidden]), select, textarea")
       .evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0).map((e) => getComputedStyle(e).fontSize));
-    expect(controls.length).toBeGreaterThan(2);
+    expect(controls.length).toBeGreaterThan(1);
     expect(controls.filter((s) => s !== "16px")).toEqual([]);
   });
 
@@ -1294,7 +1296,7 @@ test.describe("antislop 001 T3 (261120-r0k)", () => {
     await mockSettings(page);
     await page.goto("/settings");
     await expect(page.locator(".cat-row").first()).toBeVisible();
-    for (const name of ["Model", "Base currency", "Price data source", "Import CSV"])
+    for (const name of ["Model", "Import CSV"])
       await expect(page.getByLabel(name, { exact: true })).toHaveCount(1);
   });
 });
@@ -1324,7 +1326,7 @@ test.describe("antislop 001 T4 (261120-r0k)", () => {
     await mockSettings(page);
     await page.goto("/settings");
     await expect(page.locator(".cat-row").first()).toBeVisible();
-    for (const name of ["Save Model", "Save Preferences"]) expect(await hits44(page.getByRole("button", { name }))).toBe(true);
+    expect(await hits44(page.getByRole("button", { name: "Save Model" }))).toBe(true);
     expect(await hits44(page.getByRole("button", { name: /^Category options: / }).first())).toBe(true);
 
     await mockPlatform(page);

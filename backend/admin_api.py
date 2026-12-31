@@ -6,8 +6,6 @@ tables and never an owned table, which the scope guard proves by having no entry
 An invite token is returned once, no-store; the backend never builds, logs or audits a link.
 """
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
@@ -31,8 +29,7 @@ async def create_invite(p: users.Principal = Depends(require_admin)):
 
 @router.get("/admin/invites", dependencies=[Depends(require_api_key)])
 async def list_invites(p: users.Principal = Depends(require_admin)):
-    rows = await run_in_threadpool(users.list_pending_invites)
-    return [{"id": r["id"], "created_at": r["created_at"].isoformat(), "expires_at": r["expires_at"].isoformat()} for r in rows]
+    return await run_in_threadpool(users.list_pending_invites)
 
 
 @router.delete("/admin/invites/{invite_id}", status_code=204, dependencies=[Depends(require_api_key)])
@@ -44,13 +41,9 @@ async def revoke_invite(invite_id: int, p: users.Principal = Depends(require_adm
     return Response(status_code=204)
 
 
-def _user_json(u: dict) -> dict:
-    return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in u.items()}
-
-
 @router.get("/admin/users", dependencies=[Depends(require_api_key)])
 async def list_users(p: users.Principal = Depends(require_admin)):
-    return [_user_json(u) for u in await run_in_threadpool(users.list_users)]
+    return await run_in_threadpool(users.list_users)
 
 
 @router.post("/admin/users/{user_id}/reset-link", dependencies=[Depends(require_api_key)])
@@ -66,7 +59,7 @@ async def make_reset_link(user_id: int, p: users.Principal = Depends(require_adm
 
 async def _set_active(user_id: int, active: bool, p: users.Principal) -> dict:
     try:
-        return _user_json(await run_in_threadpool(users.set_active, user_id, active, p.user_id))
+        return await run_in_threadpool(users.set_active, user_id, active, p.user_id)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
@@ -85,4 +78,4 @@ async def reactivate_user(user_id: int, p: users.Principal = Depends(require_adm
 
 @router.get("/admin/activity", dependencies=[Depends(require_api_key)])
 async def activity(p: users.Principal = Depends(require_admin)):
-    return [{"at": r["at"].isoformat(), "sentence": r["sentence"]} for r in await run_in_threadpool(users.activity_rows)]
+    return await run_in_threadpool(users.activity_rows)

@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { tokens, input, btnDark, btnGhost } from "../styles";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import type { DiffRow } from "../components/ProposalDiff";
-import { hhmm } from "../lib/inbox";
+import { hhmm, isUuid } from "../lib/inbox";
 import { loadSetup, type Setup } from "../lib/setup";
 import { errorCopy } from "./errors";
 import type { ChatError } from "./errors";
@@ -250,8 +250,6 @@ function stoppedLine(m: AsstItem): string {
   );
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isUuid = (id: string) => UUID_RE.test(id);
 // crypto.randomUUID needs a secure context; the app may be opened over plain http on a LAN.
 const newUuid = () =>
   "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
@@ -1084,7 +1082,8 @@ function ChatInner() {
     bumpSidebar();
   }
 
-  async function openThread(id: string) {
+  /** Empty the view for thread `id` (null: a new chat); returns this load's sequence number. */
+  function resetView(id: string | null): number {
     const seq = ++loadSeqRef.current;
     tokenBuf.cancel();
     setOpenSteps({});
@@ -1094,13 +1093,18 @@ function ChatInner() {
     loadedRef.current = id;
     endRun();
     setStopping(false);
-    setLoading(true);
+    setLoading(id !== null);
     setLoadError(false);
-    setNotFound(false);
     setMessages([]);
     setBoundary(null);
     setNote(null);
     resetExt();
+    return seq;
+  }
+
+  async function openThread(id: string) {
+    const seq = resetView(id);
+    setNotFound(false);
     const r = await fetchThread(id);
     if (seq !== loadSeqRef.current) return;
     setLoading(false);
@@ -1132,22 +1136,8 @@ function ChatInner() {
       void openThread(param);
       return;
     }
-    loadSeqRef.current++;
-    tokenBuf.cancel();
-    setOpenSteps({});
-    stream.detach();
-    att.clear();
-    setAttachOpen(false);
+    resetView(null);
     newThreadRef.current = null;
-    loadedRef.current = null;
-    endRun();
-    setStopping(false);
-    setLoading(false);
-    setLoadError(false);
-    setMessages([]);
-    setBoundary(null);
-    setNote(null);
-    resetExt();
     followingRef.current = true;
     setShowJump(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1200,7 +1190,7 @@ function ChatInner() {
         if (t) text = `monai: ${t}`;
         const cards = m.proposals.flatMap((p) => {
           const a = p.channel === "upload" ? p.payload?.attachment : undefined;
-          const c = a && cardSentence(a.row_count, a.flagged_count, undefined);
+          const c = a && cardSentence(a.row_count, a.flagged_count ?? 0, undefined);
           return c ? [c.lead + c.tail] : [];
         });
         if (cards.length) text = [text, ...cards].join(" ");

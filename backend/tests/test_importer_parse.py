@@ -46,6 +46,12 @@ def test_other_currency_and_bad_amount_rows_are_skipped_and_counted():
     assert (len(rows), skipped, currency) == (2, 2, "IDR")
 
 
+@pytest.mark.parametrize("amount", ["nan", "inf", "-Infinity", "1e999"])
+def test_non_finite_amount_is_skipped(amount):
+    rows, skipped, _ = _parse(_row(amount=amount), _row())
+    assert (len(rows), skipped) == (1, 1)
+
+
 def test_comma_delimiter_and_date_only():
     rows, _, _ = parse_csv("account,category,currency,amount,type,note,date,transfer\n"
                            "Cash,Food,IDR,-1000,Expenses,x,2024-04-01,false\n")

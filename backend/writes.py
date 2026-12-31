@@ -150,9 +150,7 @@ def _stored_date(db: Session, value: str) -> datetime:
     return db.execute(text("SELECT CAST(:d AS timestamp)"), {"d": datetime.fromisoformat(value)}).scalar_one()
 
 
-def apply_edit_transaction(
-    db: Session, tx_id: int, after: dict, before: dict | None, allow_paired: bool = False
-) -> Transaction:
+def apply_edit_transaction(db: Session, tx_id: int, after: dict, before: dict | None) -> Transaction:
     """Partial-update an existing transaction. None fields in `after` are left unchanged.
 
     `date` and `account` (a name, never created here) count only when they differ from the row; a
@@ -165,10 +163,10 @@ def apply_edit_transaction(
     """
     tx = scope.require_transaction(db, tx_id)  # a hidden id reads like a missing one (D-03)
     _refuse_locked_leg(db, tx)
-    if tx.transfer_pair_id is not None and not allow_paired:
+    if tx.transfer_pair_id is not None:
         raise ValueError(
             f"Transaction {tx_id} is one leg of transfer pair {tx.transfer_pair_id} — "
-            "use the pair-aware transfer function, or pass allow_paired=True (D-04)"
+            "use the pair-aware transfer function (D-04)"
         )
     coupon_ev = None
     if after.get("amount") is not None:
@@ -240,8 +238,7 @@ def apply_delete_transaction(db: Session, tx_id: int, before: dict | None, allow
 
 
 def _transaction_snapshot(tx: Transaction) -> dict:
-    """Audit `before` snapshot for a transaction row (same shape the REST
-    delete endpoint builds inline) — used for sibling legs deleted as a pair."""
+    """Audit `before` snapshot of a transaction row. LOAD-BEARING: str(amount), AuditLog JSON can't hold a Decimal."""
     return {
         "id": tx.id,
         "date": tx.date.isoformat() if tx.date else None,
@@ -364,11 +361,21 @@ def apply_add_transfer(
     return leg_a, leg_b
 
 
+def _holding(db: Session, ticker: str, platform_id: int) -> Holding | None:
+    """The (ticker, platform_id) position, or None. Takes no row lock: _check_position_target does."""
+    return db.query(Holding).filter(Holding.ticker == ticker, Holding.platform_id == platform_id).one_or_none()
+
+
+def _ledger(db: Session, ticker: str, platform_id: int) -> list[PortfolioEvent]:
+    """A position's events in replay order: (date, id)."""
+    return db.query(PortfolioEvent).filter(
+        PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id
+    ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
+
+
 def currency_of_holding(db: Session, ticker: str, platform_id: int) -> str | None:
     """Currency of the existing (ticker, platform_id) position, or None when there is none."""
-    holding = db.query(Holding).filter(
-        Holding.ticker == ticker, Holding.platform_id == platform_id
-    ).one_or_none()
+    holding = _holding(db, ticker, platform_id)
     return holding.currency if holding is not None else None
 
 
@@ -568,7 +575,7 @@ def apply_add_coupon(db: Session, after: dict) -> dict:
     acct = _coupon_account(db, after.get("account_id"))
     if acct.type != "liquid" or acct.currency != "IDR":
         raise ValueError(COUPON_ACCOUNT_REFUSED)
-    holding = db.query(Holding).filter(Holding.ticker == ticker, Holding.platform_id == platform_id).one_or_none()
+    holding = _holding(db, ticker, platform_id)
     if holding is None or holding.quantity <= 0:
         raise ValueError(f"{ticker} is no longer held; a closed bond takes no coupon. Nothing was saved")
     try:
@@ -1070,9 +1077,7 @@ def _refuse_oversell(db: Session, ev: PortfolioEvent) -> None:
     """
     db.flush()
     db.refresh(ev)
-    events = db.query(PortfolioEvent).filter(
-        PortfolioEvent.ticker == ev.ticker, PortfolioEvent.platform_id == ev.platform_id
-    ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
+    events = _ledger(db, ev.ticker, ev.platform_id)
     running = _running_quantities(events)
     i = next(n for n, e in enumerate(events) if e.id == ev.id)
     if any(q < 0 for q in running[i:]):
@@ -1085,10 +1090,7 @@ def _refuse_oversell(db: Session, ev: PortfolioEvent) -> None:
 
 def _ledger_negative(db: Session, ticker: str, platform_id: int) -> bool:
     """True when the position's running quantity drops below zero at any point."""
-    events = db.query(PortfolioEvent).filter(
-        PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id
-    ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
-    return any(q < 0 for q in _running_quantities(events))
+    return any(q < 0 for q in _running_quantities(_ledger(db, ticker, platform_id)))
 
 
 def _refuse_new_negative(db: Session, ticker: str, platform_id: int, was_negative: bool) -> None:
@@ -1133,15 +1135,13 @@ def close_position_if_flat(db: Session, ticker: str, platform_id: int) -> Closed
     db.flush()
     result = _recompute_or_refuse(db, ticker, platform_id)
     db.flush()
-    holding = db.query(Holding).filter(Holding.ticker == ticker, Holding.platform_id == platform_id).one_or_none()
+    holding = _holding(db, ticker, platform_id)
     if holding is None:
         return None
     db.refresh(holding)  # judge exactly-zero on the stored Numeric(28,8) value
     if holding.quantity != 0:
         return None
-    events = db.query(PortfolioEvent).filter(
-        PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id
-    ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
+    events = _ledger(db, ticker, platform_id)
     if close_blocker(holding, events) is not None:
         return None
     # D-16: the record belongs to the platform's owner, whoever is in context.
@@ -1258,16 +1258,12 @@ def apply_add_portfolio_event(db: Session, after: dict) -> PortfolioEvent:
         # Session is autoflush=False (db.py) — recompute's newly-added Holding is
         # still pending, so flush before the lookup or the query misses it.
         db.flush()
-        holding = db.query(Holding).filter(
-            Holding.ticker == after["ticker"], Holding.platform_id == after["platform_id"]
-        ).one_or_none()
+        holding = _holding(db, after["ticker"], after["platform_id"])
         if holding is not None:
             holding.asset_type = after["asset_type"]
     if after.get("bond") is not None:
         db.flush()
-        holding = db.query(Holding).filter(
-            Holding.ticker == after["ticker"], Holding.platform_id == after["platform_id"]
-        ).one_or_none()
+        holding = _holding(db, after["ticker"], after["platform_id"])
         if holding is None:  # the recompute upserts the holding, so a missing row is a bug, not input
             raise ValueError("Coupon terms need a holding; nothing was saved")
         _set_bond_terms(db, holding, after["bond"])
@@ -1406,12 +1402,8 @@ def apply_edit_portfolio_event(
     if new_ticker != old_ticker:
         _recompute_or_refuse(db, old_ticker, ev.platform_id)
         db.flush()
-        new_h = db.query(Holding).filter(
-            Holding.ticker == new_ticker, Holding.platform_id == ev.platform_id
-        ).one_or_none()
-        old_h = db.query(Holding).filter(
-            Holding.ticker == old_ticker, Holding.platform_id == ev.platform_id
-        ).one_or_none()
+        new_h = _holding(db, new_ticker, ev.platform_id)
+        old_h = _holding(db, old_ticker, ev.platform_id)
         if new_h is not None and new_h.asset_type is None and old_h is not None:
             new_h.asset_type = old_h.asset_type
     if new_type == "sell":  # Q1: only a sell write closes; the old-ticker side of a rename never does
@@ -1618,20 +1610,19 @@ def apply_set_price(db: Session, ticker: str, price, source: str = "manual") -> 
 # Categories (CAT-01/CAT-02) — self-referential hierarchy, 3-level depth cap.
 # ---------------------------------------------------------------------------
 
-def _category_depth(db: Session, category_id: int | None) -> int:
-    """1-based depth of an EXISTING category node (root = 1, child = 2, ...).
+def _ancestry(db: Session, category_id: int) -> tuple[int, str | None]:
+    """(1-based depth, root's kind) of a category node: root = 1, child = 2, ...
 
-    Walks the parent_id chain via bound-parameter SELECTs (the tree is tiny
-    — max depth 3 — so no recursive CTE is needed)."""
-    depth = 0
-    current = category_id
+    Every non-root category's kind is forced to its root's (D-03). Walks the
+    parent_id chain (the tree is tiny, max depth 3, so no recursive CTE)."""
+    depth, kind, current = 0, None, category_id
     while current is not None:
-        row = db.execute(text("SELECT parent_id FROM categories WHERE id = :id"), {"id": current}).first()
+        row = db.execute(text("SELECT kind, parent_id FROM categories WHERE id = :id"), {"id": current}).first()
         if row is None:
             break
         depth += 1
-        current = row[0]
-    return depth
+        kind, current = row
+    return depth, kind
 
 
 def _subtree_height(db: Session, category_id: int) -> int:
@@ -1642,19 +1633,6 @@ def _subtree_height(db: Session, category_id: int) -> int:
     if not children:
         return 0
     return 1 + max(_subtree_height(db, c) for c in children)
-
-
-def _root_kind(db: Session, category_id: int) -> str | None:
-    """Walk up the parent chain to the root and return ITS kind (D-03) —
-    every non-root category's kind is forced to inherit its root's."""
-    current = category_id
-    kind = None
-    while current is not None:
-        row = db.execute(text("SELECT kind, parent_id FROM categories WHERE id = :id"), {"id": current}).first()
-        if row is None:
-            break
-        kind, current = row[0], row[1]
-    return kind
 
 
 def _descendant_ids(db: Session, category_id: int) -> list[int]:
@@ -1682,9 +1660,9 @@ def apply_add_category(db: Session, after: dict) -> Category:
         parent = db.get(Category, parent_id)
         if parent is None:
             raise ValueError(f"Parent category {parent_id} not found")
-        if _category_depth(db, parent_id) >= 3:
+        depth, kind = _ancestry(db, parent_id)
+        if depth >= 3:
             raise ValueError("Category depth cap (3 levels) exceeded — cannot add under a level-3 category")
-        kind = _root_kind(db, parent_id)
         color = after.get("color")
     else:
         kind = after.get("kind")
@@ -1748,10 +1726,9 @@ def apply_edit_category(db: Session, cat_id: int, after: dict, before: dict | No
                 raise ValueError(f"Parent category {new_parent_id} not found")
             if new_parent_id in _descendant_ids(db, cat_id):
                 raise ValueError("Cannot re-parent a category under itself or its own descendant")
-            parent_depth = _category_depth(db, new_parent_id)
+            parent_depth, new_kind = _ancestry(db, new_parent_id)
             if parent_depth + 1 + height > 3:
                 raise ValueError("Category depth cap (3 levels) exceeded by this re-parent")
-            new_kind = _root_kind(db, new_parent_id)
         else:
             if 1 + height > 3:
                 raise ValueError("Category depth cap (3 levels) exceeded by this re-parent")

@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import useDialog from "../components/useDialog";
+import { useEffect, useRef, useState } from "react";
+import Modal from "../components/Modal";
+import Pills from "../components/Pills";
 
-import { tokens, card, input, btn, label } from "../styles";
+import { tokens, input, btn, btnText, label } from "../styles";
+import { extractDetail, send } from "../lib/api";
 import { fmtRateCompare, impliedRate } from "../lib/money";
 import { useEcbRate } from "../lib/ecb";
 
@@ -11,7 +13,7 @@ import { useEcbRate } from "../lib/ecb";
 // returns a tree, and a name the backend does not recognise resolves to
 // Uncategorized rather than creating anything. Creating categories therefore
 // lives in Settings > Categories, not in this modal.
-type CategoryNode = {
+export type CategoryNode = {
   id: number;
   name: string;
   is_system: boolean;
@@ -22,7 +24,7 @@ type CategoryNode = {
 // and their children are both selectable. System nodes (Transfer,
 // Uncategorized) are omitted: "(no category)" already resolves to
 // Uncategorized server-side, and transfer legs are not hand-picked here.
-function flattenCategories(
+export function flattenCategories(
   nodes: CategoryNode[],
   depth = 0
 ): { name: string; depth: number }[] {
@@ -62,6 +64,8 @@ export type AccountOption = { id: number; name: string; currency?: string | null
 type Props = {
   editingTx: Tx | null;
   accounts: AccountOption[];
+  /** The category tree, flattened with flattenCategories. */
+  categories: { name: string; depth: number }[];
   onClose: () => void;
   onSaved: () => void;
   /** An edit answered 404: the row is gone (optional; the modal shows its usual error without it). */
@@ -82,7 +86,11 @@ function toLocalDatetimeInputValue(d: Date): string {
 // default on create. An existing transfer leg (edit mode) initializes to
 // "transfer" too but with the control locked — see `locked` below.
 type Segment = "expense" | "income" | "transfer";
-const SEGMENTS: readonly Segment[] = ["expense", "income", "transfer"];
+const SEGMENTS: { value: Segment; label: string }[] = [
+  { value: "expense", label: "Expense" },
+  { value: "income", label: "Income" },
+  { value: "transfer", label: "Transfer" },
+];
 
 // Unsigned magnitude -> signed amount, sign derived from the segment (D-02),
 // retiring the old "negative = expense" manual-sign foot-gun. Income and a
@@ -106,6 +114,7 @@ function signedAmount(
 export default function TransactionModal({
   editingTx,
   accounts,
+  categories,
   onClose,
   onSaved,
   onStale,
@@ -145,9 +154,6 @@ export default function TransactionModal({
   const [categorySelection, setCategorySelection] = useState(
     editingTx?.category ?? ""
   );
-  const [categories, setCategories] = useState<
-    { name: string; depth: number }[]
-  >([]);
   const [merchant, setMerchant] = useState(editingTx?.merchant ?? "");
   const [accountId, setAccountId] = useState<string>(
     editingTx?.account_id != null
@@ -180,27 +186,7 @@ export default function TransactionModal({
   // re-rendered and refreshed the closure.
   const addAnotherRef = useRef(false);
 
-  // Fetch existing category names on mount (the modal is conditionally
-  // rendered, so this runs each time it opens). On failure, degrade to an
-  // empty list — (no category) and + New category… remain usable.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await fetch("/api/categories");
-        if (!r.ok) return;
-        const tree: CategoryNode[] = await r.json();
-        if (!cancelled) setCategories(flattenCategories(tree ?? []));
-      } catch {
-        // leave categories empty — field still functional
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Options for the category select, in order: stored names from the fetch,
+  // Options for the category select, in order: stored names from the caller,
   // plus the edit-mode current category if it is not (yet) in the list so
   // opening the edit modal never blanks or mutates the current category.
   const categoryOptions = (() => {
@@ -274,29 +260,18 @@ export default function TransactionModal({
           date: new Date(date).toISOString(),
           notes: notes || null,
         };
-        const r = await fetch("/api/transactions/transfer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (r.ok) {
-          onSaved();
-          if (addAnotherRef.current) {
-            setAmount("");
-            setToAmount("");
-            setNotes("");
-          } else {
-            onClose();
-          }
+        const failed = await send("/api/transactions/transfer", "POST", body);
+        if (failed !== null) {
+          setError(`Couldn't save transfer: ${failed}. Nothing was changed.`);
+          return;
+        }
+        onSaved();
+        if (addAnotherRef.current) {
+          setAmount("");
+          setToAmount("");
+          setNotes("");
         } else {
-          let detail = `HTTP ${r.status}`;
-          try {
-            const errBody = await r.json();
-            detail = errBody?.detail ?? detail;
-          } catch {
-            // keep the status-based detail
-          }
-          setError(`Couldn't save transfer: ${detail}. Nothing was changed.`);
+          onClose();
         }
         return;
       }
@@ -356,13 +331,7 @@ export default function TransactionModal({
       } else if (r.status === 404 && isEdit && onStale) {
         onStale();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setError(`Couldn't save transaction: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -376,363 +345,296 @@ export default function TransactionModal({
     }
   }
 
-  // Dialog keyboard behaviour (F002): focus inside, Escape closes, Tab wraps.
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const titleId = useId();
-  useDialog(dialogRef, saving ? null : onClose);
-
   return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15,17,21,0.72)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 100,
-      }}
-      onClick={onClose}
-    >
-      <div
-        style={{ ...card, maxWidth: 480, width: "100%", padding: 32, margin: 0 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 id={titleId} style={{ fontSize: 20, fontWeight: 600, margin: "0 0 16px" }}>
-          {isEdit ? "Edit transaction" : "Add transaction"}
-        </h2>
-        <form onSubmit={handleSubmit}>
-          {/* Segmented control (REC-04) — copied verbatim from
-              settings/page.tsx L227-264 (UIR-07), swapping the option array
-              and click handler. Locked (disabled) when editing an existing
-              transfer leg so the user cannot switch away from Transfer. */}
+    <Modal title={isEdit ? "Edit transaction" : "Add transaction"} onClose={onClose} saving={saving}>
+      <form onSubmit={handleSubmit}>
+        {/* Expense / Income / Transfer. An existing transfer leg stays on Transfer. */}
+        <div style={{ display: "inline-flex", marginBottom: 18, opacity: locked ? 0.5 : 1 }}>
+          <Pills
+            label="Transaction type"
+            options={SEGMENTS}
+            value={segment}
+            onChange={(s) => {
+              if (!locked) setSegment(s);
+            }}
+          />
+        </div>
+        {locked && (
           <div
             style={{
-              display: "inline-flex",
-              background: tokens.color.sidebar,
-              border: `1px solid ${tokens.color.border2}`,
-              borderRadius: 12,
-              padding: 4,
-              marginBottom: 18,
+              fontSize: "var(--fs-body, 13px)",
+              color: tokens.color.muted,
+              marginTop: -10,
+              marginBottom: 14,
             }}
           >
-            {SEGMENTS.map((s) => {
-              const active = segment === s;
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={locked ? undefined : () => setSegment(s)}
-                  style={{
-                    border: "none",
-                    borderRadius: 9,
-                    padding: "8px 18px",
-                    minHeight: "var(--pill-h, auto)",
-                    fontSize: "var(--fs-pill, 14px)",
-                    fontWeight: active ? 600 : 500,
-                    cursor: locked ? "default" : "pointer",
-                    color: active ? tokens.color.ink : tokens.color.muted,
-                    background: active ? "#fff" : "transparent",
-                    boxShadow: active
-                      ? "0 1px 2px rgba(40,34,24,.12)"
-                      : "none",
-                    opacity: locked ? 0.5 : 1,
-                    transition: "background-color .2s ease, color .2s ease, box-shadow .2s ease",
-                  }}
-                >
-                  {s[0].toUpperCase() + s.slice(1)}
-                </button>
-              );
-            })}
+            This is one leg of a transfer. Full pair editing isn&apos;t
+            available yet.
           </div>
-          {locked && (
-            <div
-              style={{
-                fontSize: "var(--fs-body, 13px)",
-                color: tokens.color.muted,
-                marginTop: -10,
-                marginBottom: 14,
-              }}
-            >
-              This is one leg of a transfer. Full pair editing isn&apos;t
-              available yet.
+        )}
+
+        <div
+          className="form-grid"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 10,
+            marginBottom: 10,
+          }}
+        >
+          <div>
+            <label style={label} htmlFor="tx-date">
+              Date
+            </label>
+            <input
+              id="tx-date"
+              style={input}
+              type="datetime-local"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={label} htmlFor="tx-amount">
+              {crossCcy ? `Amount sent (${fromCcy})` : "Amount"}
+            </label>
+            <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
+              <input
+                id="tx-amount"
+                style={{ ...input, flex: 1, minWidth: 0 }}
+                type="number"
+                step="any"
+                required
+                value={amount}
+                placeholder="25000"
+                onChange={(e) => setAmount(e.target.value)}
+              />
+              <span
+                aria-label="Currency"
+                style={{
+                  border: input.border,
+                  borderRadius: tokens.radius.sm,
+                  padding: "0 16px",
+                  display: "flex",
+                  alignItems: "center",
+                  background: tokens.color.sidebar,
+                  fontSize: "var(--fs-body, 14px)",
+                  fontWeight: 600,
+                  color: tokens.color.muted3,
+                  flexShrink: 0,
+                }}
+              >
+                {chipCcy}
+              </span>
+            </div>
+          </div>
+          {categoryVisible && (
+            <div>
+              <label style={label} htmlFor="tx-category">
+                Category
+              </label>
+              <select
+                id="tx-category"
+                style={input}
+                value={categorySelection}
+                onChange={(e) => setCategorySelection(e.target.value)}
+              >
+                <option value="">(no category)</option>
+                {categoryOptions.map((o) => (
+                  <option key={o.name} value={o.name}>
+                    {`${"\u00a0\u00a0".repeat(o.depth)}${o.name}`}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
-
-          <div
-            className="form-grid"
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 10,
-              marginBottom: 10,
-            }}
-          >
-            <div>
-              <label style={label} htmlFor="tx-date">
-                Date
-              </label>
-              <input
-                id="tx-date"
-                style={input}
-                type="datetime-local"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-              />
-            </div>
-            <div>
-              <label style={label} htmlFor="tx-amount">
-                {crossCcy ? `Amount sent (${fromCcy})` : "Amount"}
-              </label>
-              <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
-                <input
-                  id="tx-amount"
-                  style={{ ...input, flex: 1, minWidth: 0 }}
-                  type="number"
-                  step="any"
-                  required
-                  value={amount}
-                  placeholder="25000"
-                  onChange={(e) => setAmount(e.target.value)}
-                />
-                <span
-                  aria-label="Currency"
-                  style={{
-                    border: input.border,
-                    borderRadius: tokens.radius.sm,
-                    padding: "0 16px",
-                    display: "flex",
-                    alignItems: "center",
-                    background: tokens.color.sidebar,
-                    fontSize: "var(--fs-body, 14px)",
-                    fontWeight: 600,
-                    color: tokens.color.muted3,
-                    flexShrink: 0,
-                  }}
-                >
-                  {chipCcy}
-                </span>
-              </div>
-            </div>
-            {categoryVisible && (
+          {showFromTo ? (
+            <>
               <div>
-                <label style={label} htmlFor="tx-category">
-                  Category
+                <label style={label} htmlFor="tx-from-account">
+                  From account
                 </label>
                 <select
-                  id="tx-category"
+                  id="tx-from-account"
                   style={input}
-                  value={categorySelection}
-                  onChange={(e) => setCategorySelection(e.target.value)}
+                  value={fromAccountId}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setFromAccountId(next);
+                    const opts = toOptionsFor(next);
+                    if (!opts.some((a) => String(a.id) === toAccountId)) {
+                      setToAccountId(opts[0] ? String(opts[0].id) : "");
+                    }
+                  }}
                 >
-                  <option value="">(no category)</option>
-                  {categoryOptions.map((o) => (
-                    <option key={o.name} value={o.name}>
-                      {`${"\u00a0\u00a0".repeat(o.depth)}${o.name}`}
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
                     </option>
                   ))}
                 </select>
               </div>
-            )}
-            {showFromTo ? (
-              <>
-                <div>
-                  <label style={label} htmlFor="tx-from-account">
-                    From account
-                  </label>
+              <div>
+                <label style={label} htmlFor="tx-to-account">
+                  To account
+                </label>
+                {noToAccount ? (
+                  <div style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.terracottaText }}>
+                    No other account to transfer to.
+                  </div>
+                ) : (
                   <select
-                    id="tx-from-account"
+                    id="tx-to-account"
                     style={input}
-                    value={fromAccountId}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setFromAccountId(next);
-                      const opts = toOptionsFor(next);
-                      if (!opts.some((a) => String(a.id) === toAccountId)) {
-                        setToAccountId(opts[0] ? String(opts[0].id) : "");
-                      }
-                    }}
+                    value={toAccountId}
+                    onChange={(e) => setToAccountId(e.target.value)}
                   >
-                    {accounts.map((a) => (
+                    {toOptions.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
                       </option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label style={label} htmlFor="tx-to-account">
-                    To account
-                  </label>
-                  {noToAccount ? (
-                    <div style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.terracottaText }}>
-                      No other account to transfer to.
-                    </div>
-                  ) : (
-                    <select
-                      id="tx-to-account"
-                      style={input}
-                      value={toAccountId}
-                      onChange={(e) => setToAccountId(e.target.value)}
-                    >
-                      {toOptions.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {crossCcy && (
-                    <div style={{ marginTop: 10 }}>
-                      <label style={label} htmlFor="tx-to-amount">
-                        Amount received ({toCcy})
-                      </label>
-                      <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
-                        <input
-                          id="tx-to-amount"
-                          style={{ ...input, flex: 1, minWidth: 0 }}
-                          type="number"
-                          step="any"
-                          required
-                          value={toAmount}
-                          placeholder={toCcy === "USD" ? "100.00" : "1631000"}
-                          onChange={(e) => setToAmount(e.target.value)}
-                        />
-                        <span
-                          aria-label="Received currency"
-                          style={{
-                            border: input.border,
-                            borderRadius: tokens.radius.sm,
-                            padding: "0 16px",
-                            display: "flex",
-                            alignItems: "center",
-                            background: tokens.color.sidebar,
-                            fontSize: "var(--fs-body, 14px)",
-                            fontWeight: 600,
-                            color: tokens.color.muted3,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {toCcy}
-                        </span>
-                      </div>
-                      <div
-                        aria-live="polite"
-                        style={{ marginTop: 4, fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted3 }}
+                )}
+                {crossCcy && (
+                  <div style={{ marginTop: 10 }}>
+                    <label style={label} htmlFor="tx-to-amount">
+                      Amount received ({toCcy})
+                    </label>
+                    <div style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
+                      <input
+                        id="tx-to-amount"
+                        style={{ ...input, flex: 1, minWidth: 0 }}
+                        type="number"
+                        step="any"
+                        required
+                        value={toAmount}
+                        placeholder={toCcy === "USD" ? "100.00" : "1631000"}
+                        onChange={(e) => setToAmount(e.target.value)}
+                      />
+                      <span
+                        aria-label="Received currency"
+                        style={{
+                          border: input.border,
+                          borderRadius: tokens.radius.sm,
+                          padding: "0 16px",
+                          display: "flex",
+                          alignItems: "center",
+                          background: tokens.color.sidebar,
+                          fontSize: "var(--fs-body, 14px)",
+                          fontWeight: 600,
+                          color: tokens.color.muted3,
+                          flexShrink: 0,
+                        }}
                       >
-                        {implied !== null &&
-                          fmtRateCompare(implied, ecb.rate, ecb.rateDate, ecb.status)}
-                      </div>
+                        {toCcy}
+                      </span>
                     </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <div>
-                  <label style={label} htmlFor="tx-merchant">
-                    Merchant / note
-                  </label>
-                  <input
-                    id="tx-merchant"
-                    style={input}
-                    value={merchant}
-                    placeholder="warung sate"
-                    onChange={(e) => setMerchant(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label style={label} htmlFor="tx-account">
-                    Account
-                  </label>
-                  <select
-                    id="tx-account"
-                    style={input}
-                    value={accountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                  >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            )}
-            <div>
-              <label style={label} htmlFor="tx-notes">
-                Notes
-              </label>
-              <input
-                id="tx-notes"
-                style={input}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-              />
-            </div>
+                    <div
+                      aria-live="polite"
+                      style={{ marginTop: 4, fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted3 }}
+                    >
+                      {implied !== null &&
+                        fmtRateCompare(implied, ecb.rate, ecb.rateDate, ecb.status)}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <label style={label} htmlFor="tx-merchant">
+                  Merchant / note
+                </label>
+                <input
+                  id="tx-merchant"
+                  style={input}
+                  value={merchant}
+                  placeholder="warung sate"
+                  onChange={(e) => setMerchant(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={label} htmlFor="tx-account">
+                  Account
+                </label>
+                <select
+                  id="tx-account"
+                  style={input}
+                  value={accountId}
+                  onChange={(e) => setAccountId(e.target.value)}
+                >
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+          <div>
+            <label style={label} htmlFor="tx-notes">
+              Notes
+            </label>
+            <input
+              id="tx-notes"
+              style={input}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
           </div>
+        </div>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              marginTop: 16,
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginTop: 16,
+          }}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            style={btnText}
+          >
+            Cancel
+          </button>
+          <button
+            style={btn}
+            type="submit"
+            disabled={saving || noToAccount || (crossCcy && !recvOk)}
+            onClick={() => {
+              addAnotherRef.current = false;
             }}
           >
-            <button
-              type="button"
-              onClick={onClose}
-              style={{
-                background: "transparent",
-                color: "#9aa0a6",
-                border: "none",
-                padding: "8px 16px",
-                fontSize: "var(--fs-body, 14px)",
-                cursor: "pointer",
-              }}
-            >
-              Cancel
-            </button>
+            {saving
+              ? "Saving…"
+              : isEdit
+              ? "Save changes"
+              : segment === "transfer"
+              ? "Add transfer"
+              : "Add transaction"}
+          </button>
+          {!isEdit && (
             <button
               style={btn}
               type="submit"
               disabled={saving || noToAccount || (crossCcy && !recvOk)}
               onClick={() => {
-                addAnotherRef.current = false;
+                addAnotherRef.current = true;
               }}
             >
-              {saving
-                ? "Saving…"
-                : isEdit
-                ? "Save changes"
-                : segment === "transfer"
-                ? "Add transfer"
-                : "Add transaction"}
+              Save & add another
             </button>
-            {!isEdit && (
-              <button
-                style={btn}
-                type="submit"
-                disabled={saving || noToAccount || (crossCcy && !recvOk)}
-                onClick={() => {
-                  addAnotherRef.current = true;
-                }}
-              >
-                Save & add another
-              </button>
-            )}
-            {error && (
-              <span style={{ color: "#f87171", fontSize: "var(--fs-xs, 12px)" }}>{error}</span>
-            )}
-          </div>
-        </form>
-      </div>
-    </div>
+          )}
+          {error && (
+            <span style={{ color: "#f87171", fontSize: "var(--fs-xs, 12px)" }}>{error}</span>
+          )}
+        </div>
+      </form>
+    </Modal>
   );
 }

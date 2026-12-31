@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { tokens, card, notice, btnDark } from "../styles";
+import { tokens, card, notice, btnDark, pageTitle } from "../styles";
 import Pills from "../components/Pills";
 import RollingNumber from "../components/RollingNumber";
 import { HideAmountsButton } from "../components/HideAmounts";
@@ -219,28 +219,7 @@ export default function OverviewPage() {
   return (
     <div className="tab-in" style={{ padding: "28px 44px 44px" }}>
       {/* Header */}
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-end",
-          marginBottom: 20,
-        }}
-      >
-        <div>
-          <h1
-            style={{
-              fontFamily: tokens.font.serif,
-              fontWeight: 400,
-              fontSize: "var(--fs-title, 40px)",
-              margin: 0,
-              letterSpacing: "-.5px",
-            }}
-          >
-            Overview
-          </h1>
-        </div>
-      </div>
+      <h1 style={{ ...pageTitle, marginBottom: 20 }}>Overview</h1>
 
       {putOff && (
         <div data-testid="finish-setup-card" style={{ ...card, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 16 }}>

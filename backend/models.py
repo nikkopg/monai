@@ -1,25 +1,4 @@
-"""
-SQLAlchemy ORM models for monai.
-
-Schema mirrors the validated PoC design (ARCHITECTURE.md), with two
-production hardening changes:
-  - amount uses Numeric(18, 2) instead of float (money correctness)
-  - date is a real timestamp instead of TEXT
-
-transfer_pair_id and base_currency/fx_rate are intentionally omitted from v1
-(see ARCHITECTURE.md decisions D11/D12 — multi-currency confirmed a non-issue
-at full scale, 0 rows skipped across 5608 transactions).
-
-New tables (Phase 1 — consumed in Phase 2+5):
-  - AuditLog      — write-operation audit trail (before/after JSONB)
-  - Proposal      — pending-confirmation records; token is a separate secret column (D-11)
-  - Holding       — current investment positions; quantity Numeric(28,8), avg_cost Numeric(18,2) (D-09)
-  - PortfolioEvent — buy/sell/dividend history
-  - PriceCache    — last known price; source='manual'|'coingecko'/etc (D-12)
-
-Phase 41 (migration 019, external MCP):
-  - McpServer, ThreadMcpServer, ExtCall
-"""
+"""SQLAlchemy ORM models for monai. Alembic (alembic/versions/) owns the schema; money is Numeric, never float."""
 
 import uuid
 from datetime import date, datetime

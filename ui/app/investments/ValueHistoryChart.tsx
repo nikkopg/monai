@@ -9,7 +9,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens } from "../styles";
+import { chartTooltip, tokens } from "../styles";
 import Pills from "../components/Pills";
 import HeroChange from "../components/HeroChange";
 import { useHideAmounts } from "../components/HideAmounts";
@@ -146,36 +146,18 @@ export default function ValueHistoryChart({
                         : fmtPlain(value)
                       : value
                   }
-                  contentStyle={{
-                    background: tokens.color.card,
-                    border: `1px solid ${tokens.color.border2}`,
-                    borderRadius: 10,
-                    fontSize: "var(--fs-xs, 12px)",
-                    color: tokens.color.text,
-                  }}
+                  contentStyle={chartTooltip}
                 />
               )}
-              {view === "value" ? (
-                <Line
-                  type="monotone"
-                  dataKey="total_market_value"
-                  stroke={tokens.color.chipGreenText}
-                  name="Portfolio value"
-                  strokeWidth={2.4}
-                  dot={false}
-                  activeDot={{ r: 3.5 }}
-                />
-              ) : (
-                <Line
-                  type="monotone"
-                  dataKey="total_pnl"
-                  stroke={pnlStroke}
-                  name="Unrealized P&L"
-                  strokeWidth={2.4}
-                  dot={false}
-                  activeDot={{ r: 3.5 }}
-                />
-              )}
+              <Line
+                type="monotone"
+                dataKey={key}
+                stroke={view === "value" ? tokens.color.chipGreenText : pnlStroke}
+                name={view === "value" ? "Portfolio value" : "Unrealized P&L"}
+                strokeWidth={2.4}
+                dot={false}
+                activeDot={{ r: 3.5 }}
+              />
             </LineChart>
           </ResponsiveContainer>
         </div>

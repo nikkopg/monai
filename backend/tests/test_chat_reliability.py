@@ -222,7 +222,6 @@ async def test_llm_never_sees_proposal_token_but_answer_carries_it(monkeypatch):
     assert token not in json.dumps(llm.seen)
     answer = _of_type(payloads, "answer")[0]
     assert answer["proposals"][0]["token"] == token
-    assert answer["proposal_token"] == token
 
 
 # ---------------------------------------------------------------------------

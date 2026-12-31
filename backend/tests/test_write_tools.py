@@ -1822,9 +1822,8 @@ def test_apply_add_balance_adjustment_delta(db_session):
 
 
 def test_paired_leg_edit_blocked(db_session):
-    """Editing one leg of a paired transfer without allow_paired=True raises
-    ValueError mentioning the pair; the same edit with allow_paired=True
-    proceeds without raising (D-04)."""
+    """Editing one leg of a paired transfer raises ValueError mentioning the
+    pair and changes nothing (D-04)."""
     import datetime as _dt
     from backend.models import Transaction
 
@@ -1847,11 +1846,8 @@ def test_paired_leg_edit_blocked(db_session):
             apply_edit_transaction(db_session, tx_id, {"notes": "edited"}, None)
         db_session.rollback()
 
-        apply_edit_transaction(db_session, tx_id, {"notes": "edited"}, None, allow_paired=True)
-        db_session.commit()
-
         db_session.expire_all()
-        assert db_session.get(Transaction, tx_id).notes == "edited"
+        assert db_session.get(Transaction, tx_id).notes is None
     finally:
         db_session.rollback()
         _cleanup_account(db_session, name)

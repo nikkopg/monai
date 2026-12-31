@@ -1,6 +1,6 @@
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts";
 
-import { tokens } from "../styles";
+import { chartTooltip, tokens } from "../styles";
 import RollingNumber from "../components/RollingNumber";
 import { GOLDS, fmtShort } from "../overview/holdings";
 
@@ -88,13 +88,7 @@ export default function AllocationPieChart({
           </Pie>
           <Tooltip
             formatter={(value) => fmt(value)}
-            contentStyle={{
-              background: "#ffffff",
-              border: "1px solid #e7e1d5",
-              borderRadius: 8,
-              fontSize: "var(--fs-xs, 12px)",
-              color: "#23201b",
-            }}
+            contentStyle={chartTooltip}
           />
         </PieChart>
       </ResponsiveContainer>

@@ -667,9 +667,7 @@ async def agent_stream(
       data: {"type": "tool_result", "step": {"tool": ..., "args": ..., "result": ...},
              "call_id": ..., "ms": int | null, "sources": [chip, ...]}
       data: {"type": "answer", "text": ..., "trace": [...], "model": ..., "provider": ...,
-             "proposals": [{"id", "token", "operation", "payload", "expires_at"}, ...],
-             "proposal_id": ..., "proposal_token": ...}
-        (proposal_id/proposal_token mirror proposals[0]; None when there are none)
+             "proposals": [{"id", "token", "operation", "payload", "expires_at"}, ...]}
       data: {"type": "error", "code": ..., "model": ..., "provider": ...,
              "idle_seconds"?: ..., "proposals"?: [...]}
         (code: rate_limit | provider_unavailable | timeout | idle_timeout |
@@ -892,9 +890,6 @@ async def agent_stream(
                                 }
                                 for s in tool_trace
                             ]
-                            # Singular fields mirror proposals[0] for compatibility (accepted
-                            # AGENT-06 scope) — from the same scan, not a second extraction.
-                            first = proposals[0] if proposals else None
                             queue.put_nowait(_sse({
                                 "type": "answer",
                                 "text": answer_text,
@@ -902,8 +897,6 @@ async def agent_stream(
                                 "model": model,
                                 "provider": provider,
                                 "proposals": proposals,
-                                "proposal_id": first["id"] if first else None,
-                                "proposal_token": first["token"] if first else None,
                             }))
             except TimeoutError as e:
                 if not cm.expired():

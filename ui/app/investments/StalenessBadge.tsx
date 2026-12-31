@@ -36,46 +36,34 @@ function relativeTime(iso: string | null): string {
 }
 
 export default function StalenessBadge({ fetchedAt, source, isStale }: Props) {
-  const label = `Price as of ${relativeTime(fetchedAt)}`;
-  const dot = (
-    <span
-      aria-hidden
-      style={{
-        display: "inline-block",
-        width: 6,
-        height: 6,
-        borderRadius: "50%",
-        background: isStale ? STALE_DOT : FRESH_DOT,
-        marginRight: 5,
-      }}
-    />
-  );
-
-  if (!isStale) {
-    return (
-      <span style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted3, whiteSpace: "nowrap" }}>
-        {dot}
-        {label}
-        {source ? ` · ${source}` : ""}
-      </span>
-    );
-  }
-
   return (
     <span
       style={{
-        display: "inline-flex",
-        alignItems: "center",
         fontSize: "var(--fs-xs, 12px)",
-        color: STALE_DOT,
-        border: `1px solid ${BORDER}`,
-        borderRadius: 999,
-        padding: "1px 6px",
+        color: isStale ? STALE_DOT : tokens.color.muted3,
         whiteSpace: "nowrap",
+        ...(isStale && {
+          display: "inline-flex",
+          alignItems: "center",
+          border: `1px solid ${BORDER}`,
+          borderRadius: 999,
+          padding: "1px 6px",
+        }),
       }}
     >
-      {dot}
-      {label} · stale
+      <span
+        aria-hidden
+        style={{
+          display: "inline-block",
+          width: 6,
+          height: 6,
+          borderRadius: "50%",
+          background: isStale ? STALE_DOT : FRESH_DOT,
+          marginRight: 5,
+        }}
+      />
+      {`Price as of ${relativeTime(fetchedAt)}`}
+      {isStale ? " · stale" : source ? ` · ${source}` : ""}
     </span>
   );
 }

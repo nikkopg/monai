@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens } from "../../styles";
+import { chartTooltip, tokens } from "../../styles";
 import Pills from "../../components/Pills";
 import Skeleton, { DrawLine } from "../../components/Skeleton";
 import HeroChange from "../../components/HeroChange";
@@ -94,11 +94,7 @@ function NetWorthTooltip({
   return (
     <div
       style={{
-        background: tokens.color.card,
-        border: `1px solid ${tokens.color.border2}`,
-        borderRadius: 10,
-        fontSize: "var(--fs-xs, 12px)",
-        color: tokens.color.text,
+        ...chartTooltip,
         padding: "8px 10px",
         lineHeight: 1.5,
       }}
@@ -152,8 +148,6 @@ export default function NetWorthTrendChart({
   const points = toPlotPoints(shown);
   const seam = rows ? seamMonth(rows) : null;
   const showSeam = seam !== null && shown.some((r) => r.month === seam);
-  const hasTotalAtCost = points.some((p) => p.totalAtCost !== null);
-  const hasInvestmentAtCost = points.some((p) => p.investmentAtCost !== null);
   const plotted = points.filter((p) => p.total !== null);
   const change =
     plotted.length >= 2 ? (
@@ -165,6 +159,18 @@ export default function NetWorthTrendChart({
     ) : null;
   const newestMonth = rows && rows.length > 0 ? rows[rows.length - 1].month : undefined;
   const greenStroke = tokens.color.chipGreenText;
+  const allSeries: { dataKey: keyof PlotPoint; name: string; stroke: string; atCost?: boolean }[] =
+    mode === "total"
+      ? [
+          { dataKey: "totalMarket", name: "Net worth", stroke: greenStroke },
+          { dataKey: "totalAtCost", name: "Net worth (at cost)", stroke: greenStroke, atCost: true },
+        ]
+      : [
+          { dataKey: "liquidTotal", name: "Liquid", stroke: greenStroke },
+          { dataKey: "investmentMarket", name: "Investment", stroke: tokens.color.gold },
+          { dataKey: "investmentAtCost", name: "Investment (at cost)", stroke: tokens.color.gold, atCost: true },
+        ];
+  const series = allSeries.filter((s) => !s.atCost || points.some((p) => p[s.dataKey] !== null));
   const tickFill = tokens.color.inkTextMuted;
   const chartHeight = 120;
   // Lines draw in like the 6-month chart's, except in a hidden tab (the
@@ -264,74 +270,22 @@ export default function NetWorthTrendChart({
                     content={<NetWorthTooltip mode={mode} newestMonth={newestMonth} />}
                   />
                 )}
-                {mode === "total" ? (
-                  <>
-                    <Line
-                      type="monotone"
-                      dataKey="totalMarket"
-                      name="Net worth"
-                      stroke={greenStroke}
-                      strokeWidth={2.4}
-                      dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
-                      activeDot={{ r: 3.5 }}
-                      connectNulls={false}
-                      isAnimationActive={!hidden}
-                    />
-                    {hasTotalAtCost && (
-                      <Line
-                        type="monotone"
-                        dataKey="totalAtCost"
-                        name="Net worth (at cost)"
-                        stroke={greenStroke}
-                        strokeWidth={2.4}
-                        strokeDasharray="5 5"
-                        dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
-                        activeDot={{ r: 3.5 }}
-                        connectNulls={false}
-                        isAnimationActive={!hidden}
-                      />
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <Line
-                      type="monotone"
-                      dataKey="liquidTotal"
-                      name="Liquid"
-                      stroke={greenStroke}
-                      strokeWidth={2.4}
-                      dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
-                      activeDot={{ r: 3.5 }}
-                      connectNulls={false}
-                      isAnimationActive={!hidden}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="investmentMarket"
-                      name="Investment"
-                      stroke={tokens.color.gold}
-                      strokeWidth={2.4}
-                      dot={{ r: 2, fill: tokens.color.gold, strokeWidth: 0 }}
-                      activeDot={{ r: 3.5 }}
-                      connectNulls={false}
-                      isAnimationActive={!hidden}
-                    />
-                    {hasInvestmentAtCost && (
-                      <Line
-                        type="monotone"
-                        dataKey="investmentAtCost"
-                        name="Investment (at cost)"
-                        stroke={tokens.color.gold}
-                        strokeWidth={2.4}
-                        strokeDasharray="5 5"
-                        dot={{ r: 2, fill: tokens.color.gold, strokeWidth: 0 }}
-                        activeDot={{ r: 3.5 }}
-                        connectNulls={false}
-                        isAnimationActive={!hidden}
-                      />
-                    )}
-                  </>
-                )}
+                {/* Keyed by position, so a mode switch morphs the lines instead of redrawing them. */}
+                {series.map((s, i) => (
+                  <Line
+                    key={i}
+                    type="monotone"
+                    dataKey={s.dataKey}
+                    name={s.name}
+                    stroke={s.stroke}
+                    strokeWidth={2.4}
+                    strokeDasharray={s.atCost ? "5 5" : undefined}
+                    dot={{ r: 2, fill: s.stroke, strokeWidth: 0 }}
+                    activeDot={{ r: 3.5 }}
+                    connectNulls={false}
+                    isAnimationActive={!hidden}
+                  />
+                ))}
                 {showSeam && (
                   <ReferenceLine
                     x={seam}

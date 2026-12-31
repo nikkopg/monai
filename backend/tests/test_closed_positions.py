@@ -534,6 +534,19 @@ def test_platform_delete_and_reassign(authed, db):
     assert authed.get(f"/platforms/{plat_c}/detail").json()["closed_realized_pnl"] == 100
 
 
+def test_platform_reassign_refuses_a_shared_ticker(authed, db):
+    from backend.writes import apply_set_price
+
+    acc, plat_a, plat_b, tk = _account(db), _platform(db), _platform(db), f"{T}R1"
+    apply_set_price(db, tk, 100)
+    db.commit()
+    for plat in (plat_a, plat_b):
+        _funded(authed, "buy", acc, plat, tk, 1, 100, 100, "2024-03-01")
+    r = authed.delete(f"/platforms/{plat_a}", params={"reassign_to": plat_b})
+    assert r.status_code == 422 and "merge positions manually" in r.json()["detail"]
+    assert _holding(db, tk, plat_a) is not None and _holding(db, tk, plat_b) is not None
+
+
 def test_spending_comparison_after_close(authed, db):
     from backend import tools
 

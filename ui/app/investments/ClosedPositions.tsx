@@ -9,9 +9,11 @@
 
 import { useState } from "react";
 
-import { tokens, input, btn } from "../styles";
-import { extractDetail } from "../lib/api";
+import { tokens, input, btn, btnText } from "../styles";
+import { send } from "../lib/api";
+import { fmtAmountSigned } from "../lib/money";
 import RowMenu from "../components/RowMenu";
+import { pnlColor } from "./format";
 import { columnHeader, groupRow } from "./sectionStyles";
 
 export type ClosedPosition = {
@@ -23,19 +25,7 @@ export type ClosedPosition = {
   close_date: string;
 };
 
-const fmtSigned = (n: number) =>
-  new Intl.NumberFormat("en-US", { signDisplay: "always" }).format(Math.round(n));
-const pnlColor = (n: number) =>
-  n >= 0 ? tokens.color.green : tokens.color.terracotta;
-
-const textBtn: React.CSSProperties = {
-  background: "transparent",
-  border: "none",
-  padding: "4px 8px",
-  fontSize: "var(--fs-body, 13px)",
-  cursor: "pointer",
-  color: tokens.color.muted3,
-};
+const textBtn = { ...btnText, padding: "4px 8px", fontSize: "var(--fs-body, 13px)" };
 
 export default function ClosedPositions({
   rows,
@@ -49,31 +39,19 @@ export default function ClosedPositions({
   const [date, setDate] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  async function call(r: ClosedPosition, verb: string, req: () => Promise<Response>) {
+  async function call(r: ClosedPosition, verb: string, method: "PUT" | "DELETE", body?: unknown) {
     setError(null);
-    try {
-      const res = await req();
-      if (res.ok) {
-        setEditingId(null);
-        load();
-      } else {
-        setError(`Couldn't ${verb} ${r.ticker}: ${await extractDetail(res)}`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't ${verb} ${r.ticker}: ${e instanceof Error ? e.message : "Network error"}`
-      );
+    const failed = await send(`/api/closed-positions/${r.id}`, method, body);
+    if (failed !== null) {
+      setError(`Couldn't ${verb} ${r.ticker}: ${failed}`);
+    } else {
+      setEditingId(null);
+      load();
     }
   }
 
   const save = (r: ClosedPosition) =>
-    call(r, "save", () =>
-      fetch(`/api/closed-positions/${r.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ realized_pnl: parseFloat(pnl), close_date: date }),
-      })
-    );
+    call(r, "save", "PUT", { realized_pnl: parseFloat(pnl), close_date: date });
 
   const remove = (r: ClosedPosition) => {
     if (
@@ -82,9 +60,7 @@ export default function ClosedPositions({
       )
     )
       return;
-    return call(r, "delete", () =>
-      fetch(`/api/closed-positions/${r.id}`, { method: "DELETE" })
-    );
+    return call(r, "delete", "DELETE");
   };
 
   if (rows.length === 0) {
@@ -118,7 +94,7 @@ export default function ClosedPositions({
                 <td colSpan={2} style={cell}>
                   {name}
                 </td>
-                <td style={{ ...cell, textAlign: "right", color: pnlColor(sum) }}>{fmtSigned(sum)}</td>
+                <td style={{ ...cell, textAlign: "right", color: pnlColor(sum) }}>{fmtAmountSigned(sum)}</td>
                 <td style={cell} />
               </tr>,
               ...list.map((r) =>
@@ -170,7 +146,7 @@ export default function ClosedPositions({
                     <td>{r.ticker}</td>
                     <td style={{ textAlign: "right" }}>{r.close_date}</td>
                     <td style={{ textAlign: "right", color: pnlColor(r.realized_pnl) }}>
-                      {fmtSigned(r.realized_pnl)}
+                      {fmtAmountSigned(r.realized_pnl)}
                     </td>
                     <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                       <RowMenu

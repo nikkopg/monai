@@ -2,6 +2,8 @@
 // so every string and pre-check is unit-tested without a browser. Server strings
 // (destination, summary) are passed through verbatim, never composed here.
 
+import { KIND_LABEL } from "../lib/inbox";
+
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const EXT_KIND: Record<string, "csv" | "pdf" | "image"> = {
@@ -84,12 +86,6 @@ export type AttachChip = {
   messageId: string | null;
 };
 
-export const KIND_LABEL: Record<string, string> = {
-  csv: "CSV",
-  pdf_text: "PDF",
-  pdf_scanned: "Scanned PDF",
-  image: "Image",
-};
 export const PURGED_SUFFIX = " · original file removed";
 export const PURGED_TITLE =
   "The original file was deleted 7 days after upload. The text and rows read from it are still here.";

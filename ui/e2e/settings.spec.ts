@@ -14,10 +14,9 @@ test.describe("/settings page", () => {
     await expect(page.getByText("API Keys", { exact: true })).toHaveCount(0);
   });
 
-  test("renders the Save Model and Save Preferences buttons", async ({ page }) => {
+  test("renders the Save Model button", async ({ page }) => {
     await page.goto("/settings");
     await expect(page.getByRole("button", { name: "Save Model", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Save Preferences", exact: true })).toBeVisible();
   });
 
   test("offers no provider switch", async ({ page }) => {
@@ -25,20 +24,6 @@ test.describe("/settings page", () => {
     for (const p of ["ollama", "claude", "openai"]) {
       await expect(page.getByRole("button", { name: p, exact: true })).toHaveCount(0);
     }
-  });
-
-  test("price data source select offers coingecko, yfinance, manual", async ({
-    page,
-  }) => {
-    await page.goto("/settings");
-    const priceSourceSelect = page.locator("select").filter({
-      has: page.locator("option[value='coingecko']"),
-    });
-    await expect(priceSourceSelect).toHaveCount(1);
-    const values = await priceSourceSelect.locator("option").evaluateAll(
-      (opts) => opts.map((o) => (o as HTMLOptionElement).value)
-    );
-    expect(values).toEqual(["coingecko", "yfinance", "manual"]);
   });
 
   // quick 261011-mgj: every row action sits behind a ⋯ menu. Synthetic data,
@@ -303,8 +288,6 @@ test.describe("CategoryManager writes", () => {
 test.describe("Ollama model picker", () => {
   const settings = {
     llm_model: "example-model:7b",
-    base_currency: "IDR",
-    price_data_source: "manual",
   };
   const models = [
     { name: "example-model:7b", size: 4_600_000_000, parameter_size: "7B" },

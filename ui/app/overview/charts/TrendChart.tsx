@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens } from "../../styles";
+import { chartTooltip, tokens } from "../../styles";
 
 // ---------------------------------------------------------------------------
 // The Cashflow card's cash flow chart (CASH-02). One column per period around a
@@ -49,11 +49,7 @@ function CashFlowTooltip({
   return (
     <div
       style={{
-        background: tokens.color.card,
-        border: `1px solid ${tokens.color.border2}`,
-        borderRadius: 10,
-        fontSize: "var(--fs-xs, 12px)",
-        color: tokens.color.text,
+        ...chartTooltip,
         padding: "8px 10px",
         lineHeight: 1.5,
         fontVariantNumeric: "tabular-nums",

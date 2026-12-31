@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { card, btn, label } from "../styles";
+import { extractDetail } from "../lib/api";
 
 // ---------------------------------------------------------------------------
 // CsvUpload — thin wrapper over the existing POST /import (CASH-08). No
@@ -45,13 +46,7 @@ export default function CsvUpload({ onImported }: Props) {
         setResult(data);
         onImported();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setError(`Couldn't import the file: ${detail}. No rows were inserted.`);
       }
     } catch (e) {

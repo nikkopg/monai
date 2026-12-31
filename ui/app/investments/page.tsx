@@ -4,13 +4,14 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { tokens, card, btnDark, notice } from "../styles";
+import { tokens, card, btnDark, btnText, notice, pageTitle } from "../styles";
 import { sectionTitle, columnHeader, groupRow } from "./sectionStyles";
 import { type Platform } from "./PlatformManager";
 import ClosedPositions, { type ClosedPosition } from "./ClosedPositions";
-import { extractDetail } from "../lib/api";
-import { fmtAmount, fmtUsdPrice, rateHover } from "../lib/money";
+import { fmtPlain, send } from "../lib/api";
+import { fmtAmount, fmtAmountSigned, fmtUsdPrice, rateHover } from "../lib/money";
 import { GOLDS, assetLabel, fmtShort } from "../overview/holdings";
+import { fmtQty, pnlColor, TickerBadge, withIdr } from "./format";
 import HoldingModal from "./HoldingModal";
 import HoldingOverrideModal from "./HoldingOverrideModal";
 import type { BondInfo } from "../lib/bond";
@@ -133,37 +134,8 @@ type Summary = {
   as_of: string;
 };
 
-const fmtPlain = (n: number) =>
-  new Intl.NumberFormat("en-US").format(Math.round(n));
-const fmtSigned = (n: number) =>
-  new Intl.NumberFormat("en-US", { signDisplay: "always" }).format(
-    Math.round(n)
-  );
 const pct = (n: number, base: number) =>
   base > 0 ? `${n >= 0 ? "+" : ""}${((n / base) * 100).toFixed(1)}%` : "–";
-
-// Green for gains, terracotta for losses (paired with the +/- sign — WCAG 1.4.1).
-const pnlColor = (n: number) =>
-  n >= 0 ? tokens.color.green : tokens.color.terracotta;
-
-// Quantity precision: up to 8 dp for crypto, 2 for stocks/funds, trim zeros.
-function fmtQty(n: number, assetType: string | null): string {
-  const dp = assetType === "crypto" ? 8 : 2;
-  return n
-    .toLocaleString("en-US", { maximumFractionDigits: dp })
-    .replace(/\.?0+$/, (m) => (m.includes(".") ? "" : m));
-}
-
-// Deterministic badge color per ticker, from the paper categorical palette.
-// Sage lightened from #5a8f73 (ink 4.34:1) to #6fa287 (ink 5.56:1); every fill + text pair is >= 4.5:1.
-const BADGE_COLORS = ["#d8b26a", "#6fa287", "#2f6f4f", "#8fae9c", "#b5503f"];
-const badgeColor = (t: string) => {
-  let h = 0;
-  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
-  return BADGE_COLORS[h % BADGE_COLORS.length];
-};
-// Fills where ink text out-contrasts white.
-const BADGE_INK = new Set<string>([tokens.color.gold, "#6fa287", tokens.color.sageLight]);
 
 const muted = tokens.color.muted3;
 
@@ -173,17 +145,6 @@ const heroFigure = (n: number): React.CSSProperties => ({
   fontVariantNumeric: "tabular-nums",
   color: n < 0 ? "#e6a99c" : tokens.color.chipGreenText,
 });
-
-// USD figure on top, the IDR figure in small muted text underneath (copied
-// from the platform page, like the other helpers above).
-const withIdr = (primary: string, idrText: string, title?: string) => (
-  <>
-    <span style={{ display: "block" }}>{primary}</span>
-    <span style={{ display: "block", fontSize: "var(--fs-xs, 12px)", color: muted }} title={title}>
-      {idrText}
-    </span>
-  </>
-);
 
 export default function InvestmentsPage() {
   const router = useRouter();
@@ -237,20 +198,18 @@ export default function InvestmentsPage() {
     load();
   }, [load]);
 
-  const loadHistory = useCallback(async (range: "1M" | "3M" | "All") => {
-    try {
-      const res = await fetch(`/api/investments/history?range=${range}`);
-      if (!res.ok) throw new Error("fetch failed");
-      const body = await res.json();
-      setHistory(body.points ?? []);
-    } catch {
-      setHistory([]);
-    }
-  }, []);
-
   useEffect(() => {
-    loadHistory(historyRange);
-  }, [loadHistory, historyRange]);
+    (async () => {
+      try {
+        const res = await fetch(`/api/investments/history?range=${historyRange}`);
+        if (!res.ok) throw new Error("fetch failed");
+        const body = await res.json();
+        setHistory(body.points ?? []);
+      } catch {
+        setHistory([]);
+      }
+    })();
+  }, [historyRange]);
 
   const refreshPrices = useCallback(async () => {
     setRefreshing(true);
@@ -263,12 +222,6 @@ export default function InvestmentsPage() {
       setRefreshing(false);
     }
   }, [load]);
-
-  const platformOptions: PlatformOption[] = platforms.map((p) => ({
-    id: p.id,
-    name: p.name,
-    currency: p.currency,
-  }));
 
   // Active holdings only (D-04: zero-qty drops off the active list).
   const activeGroups =
@@ -316,19 +269,7 @@ export default function InvestmentsPage() {
 
   return (
     <div className="tab-in" style={{ padding: "40px 44px 60px" }}>
-      <div style={{ marginBottom: 28 }}>
-        <h1
-          style={{
-            fontFamily: tokens.font.serif,
-            fontWeight: 400,
-            fontSize: "var(--fs-title, 40px)",
-            margin: 0,
-            letterSpacing: "-.5px",
-          }}
-        >
-          Investments
-        </h1>
-      </div>
+      <h1 style={{ ...pageTitle, margin: "0 0 28px" }}>Investments</h1>
 
       {loading ? (
         <Skeleton pulse label="Loading your portfolio">
@@ -549,14 +490,14 @@ export default function InvestmentsPage() {
                         <span>
                           Unrealized{" "}
                           <b style={heroFigure(summary.total_unrealized_pnl)}>
-                            <RollingNumber hideable value={summary.total_unrealized_pnl} format={fmtSigned} />
+                            <RollingNumber hideable value={summary.total_unrealized_pnl} format={fmtAmountSigned} />
                           </b>{" "}
                           ({pct(summary.total_unrealized_pnl, costBasis)})
                         </span>
                         <span>
                           Realized{" "}
                           <b style={heroFigure(summary.total_realized_pnl)}>
-                            <RollingNumber hideable value={summary.total_realized_pnl} format={fmtSigned} />
+                            <RollingNumber hideable value={summary.total_realized_pnl} format={fmtAmountSigned} />
                           </b>
                         </span>
                       </div>
@@ -724,7 +665,7 @@ export default function InvestmentsPage() {
                 <button
                   type="button"
                   onClick={() => setDeleteError(null)}
-                  style={rowAction}
+                  style={{ ...btnText, padding: 0, fontSize: "var(--fs-xs, 12px)" }}
                 >
                   Dismiss
                 </button>
@@ -902,24 +843,7 @@ export default function InvestmentsPage() {
                               minWidth: 0,
                             }}
                           >
-                            <span
-                              className="inv-wide"
-                              style={{
-                                width: 32,
-                                height: 32,
-                                borderRadius: 9,
-                                background: badgeColor(h.ticker),
-                                color: BADGE_INK.has(badgeColor(h.ticker)) ? tokens.color.ink : "#fff",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                fontSize: "var(--fs-xs, 12px)",
-                                fontWeight: 700,
-                                flexShrink: 0,
-                              }}
-                            >
-                              {h.ticker.slice(0, 4)}
-                            </span>
+                            <TickerBadge ticker={h.ticker} className="inv-wide" />
                             <span style={{ minWidth: 0 }}>
                               <span
                                 style={{
@@ -938,15 +862,7 @@ export default function InvestmentsPage() {
                                 </span>
                               )}
                               {h.asset_type === "bond" ? (
-                                <BondLine
-                                  bond={
-                                    h.bond ?? {
-                                      rate: null, floating: null, pay_day: null, maturity_date: null,
-                                      tax_pct: null, coupon_account_id: null, coupon_account_name: null,
-                                      gross: null, tax: null, net: null, next_coupon_date: null, upcoming: [],
-                                    }
-                                  }
-                                />
+                                <BondLine bond={h.bond ?? null} />
                               ) : (
                                 <StalenessBadge
                                   fetchedAt={h.price_fetched_at}
@@ -1062,20 +978,9 @@ export default function InvestmentsPage() {
                                     )
                                       return;
                                     setDeleteError(null);
-                                    try {
-                                      const r = await fetch(`/api/holdings/${h.id}`, {
-                                        method: "DELETE",
-                                      });
-                                      if (r.ok) load();
-                                      else
-                                        setDeleteError(
-                                          `Couldn't delete ${h.ticker}: ${await extractDetail(r)}`
-                                        );
-                                    } catch (e) {
-                                      setDeleteError(
-                                        `Couldn't delete ${h.ticker}: ${e instanceof Error ? e.message : "Network error"}`
-                                      );
-                                    }
+                                    const failed = await send(`/api/holdings/${h.id}`, "DELETE");
+                                    if (failed !== null) setDeleteError(`Couldn't delete ${h.ticker}: ${failed}`);
+                                    else load();
                                   },
                                 },
                               ]}
@@ -1114,7 +1019,7 @@ export default function InvestmentsPage() {
 
       {showEvent && (
         <HoldingModal
-          platforms={platformOptions}
+          platforms={platforms}
           positions={(summary?.groups ?? []).flatMap((g) =>
             g.platform_id === null
               ? []
@@ -1132,7 +1037,7 @@ export default function InvestmentsPage() {
       {overrideOpen && (
         <HoldingOverrideModal
           editingHolding={editingHolding}
-          platforms={platformOptions}
+          platforms={platforms}
           onClose={() => setOverrideOpen(false)}
           onSaved={load}
         />
@@ -1147,12 +1052,3 @@ export default function InvestmentsPage() {
     </div>
   );
 }
-
-const rowAction: React.CSSProperties = {
-  background: "transparent",
-  color: tokens.color.muted3,
-  border: "none",
-  cursor: "pointer",
-  fontSize: "var(--fs-xs, 12px)",
-  padding: 0,
-};

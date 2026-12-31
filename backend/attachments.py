@@ -1024,25 +1024,23 @@ async def read_receipt(images: list[bytes], *, kind: str, account_currency: str,
         except ValueError:
             return None
 
-    try:
-        amount = -abs(parse_amount(r.total, sep))
-    except ValueError:
+    total = magnitude(r.total)
+    if not total:
         return refuse("The receipt total could not be read.", text)
-    if amount == 0:
-        return refuse("The receipt total could not be read.", text)
+    amount = -total
     # 261125-amt: a small model gives the cash paid as the total, so a wrong line is refused.
     # Tax, service or a discount moves the total by less than half; those stay a note.
     prices = [m for p in printed[1:] if (m := magnitude(p)) is not None]
     items_sum, paid, change = sum(prices, Decimal(0)), magnitude(r.paid), magnitude(r.change)
-    if change and (paid == -amount or (prices and items_sum + change == -amount)):
+    if change and (paid == total or (prices and items_sum + change == total)):
         return refuse("The total looks like the cash paid, not the amount due. Nothing was proposed.", text)
-    confirmed = bool(paid and change and paid - change == -amount)  # the receipt's own arithmetic
-    if not confirmed and len(prices) >= 2 and not (2 * items_sum < -3 * amount and -2 * amount < 3 * items_sum):
+    confirmed = bool(paid and change and paid - change == total)  # the receipt's own arithmetic
+    if not confirmed and len(prices) >= 2 and not (2 * items_sum < 3 * total and 2 * total < 3 * items_sum):
         return refuse("The total and the items are too far apart to trust. Nothing was proposed.", text)
     matches = None
     if items:
         try:
-            matches = sum(parse_amount(p, sep) for p in printed[1:]) == -amount
+            matches = sum(parse_amount(p, sep) for p in printed[1:]) == total
         except ValueError:
             matches = False
         if not matches:

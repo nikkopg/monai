@@ -2,13 +2,13 @@
 Settings endpoint tests — GET/PUT /settings (UI-03, UI-04; Ollama-only since 261122-rmp).
 
 Covers:
-  - GET returns the model and preferences only (no provider, no API keys)
+  - GET returns the model only (no provider, no API keys)
   - PUT requires MONAI_API_KEY auth (401 without it)
   - PUT updates the model and a subsequent GET reflects the change
   - an old client's llm_provider / API key fields are ignored
-  - base_currency / price_data_source persist across a fresh GET
+  - the removed base_currency / price_data_source are ignored, sent or stored
   - reset_engine() is invoked exactly once when the model changes, and
-    NOT invoked when only preference fields change
+    NOT invoked when the model is not sent
   - GET /settings/ollama-models lists installed models (261122-omp)
 
 All tests use the test Postgres via the shared `client`/`api_key` fixtures
@@ -25,13 +25,12 @@ import pytest
 
 
 def test_get_settings_returns_defaults(client, authed):
-    """GET /settings returns the Ollama model and the preferences, nothing else
+    """GET /settings returns the Ollama model, nothing else
     (Ollama is the only provider since 261122-rmp)."""
     resp = client.get("/settings")
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body) == {"llm_model", "base_currency", "price_data_source"}
-    assert body["base_currency"] == "IDR"
+    assert set(body) == {"llm_model"}
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +49,7 @@ def test_put_settings_requires_key(client, monkeypatch):
     import backend.auth as auth_mod
 
     monkeypatch.setattr(auth_mod, "_CONFIGURED_KEY", "zz-test-settings-key")
-    resp = client.put("/settings", json={"base_currency": "IDR"})
+    resp = client.put("/settings", json={"llm_model": "zz-local:1b"})
     assert resp.status_code == 401
 
 
@@ -81,34 +80,45 @@ def test_removed_provider_fields_are_ignored(client, api_key, authed):
 
 
 # ---------------------------------------------------------------------------
-# Preferences persist (base_currency, price_data_source)
+# The removed base_currency / price_data_source settings
 # ---------------------------------------------------------------------------
 
 
-def test_preferences_persist(client, api_key, authed):
-    """PUT preferences; a fresh GET returns those exact values."""
-    resp = client.put(
-        "/settings",
-        json={"base_currency": "IDR", "price_data_source": "coingecko"},
-        headers={"MONAI_API_KEY": api_key},
-    )
-    assert resp.status_code == 200
+def test_removed_preferences_are_ignored(client, api_key, authed):
+    """An old client may still send the removed fields, and old rows may still exist: neither does harm."""
+    from backend.db import get_session_sync
+    from backend.models import AppSetting
 
-    get_resp = client.get("/settings")
-    body = get_resp.json()
-    assert body["base_currency"] == "IDR"
-    assert body["price_data_source"] == "coingecko"
-    assert body["price_data_source"] in {"coingecko", "yfinance", "manual"}
+    old = {"base_currency": "USD", "price_data_source": "not-a-source"}
+    before = client.get("/settings").json()
+    with get_session_sync() as db:
+        stored = db.query(AppSetting).filter(AppSetting.key.in_(old))
+        stored.delete(synchronize_session=False)  # a reused test database may hold rows from before the removal
+        db.commit()
+        try:
+            resp = client.put("/settings", json=old, headers={"MONAI_API_KEY": api_key})
+            assert resp.status_code == 200
+            assert resp.json() == before
+            assert stored.count() == 0
+            db.add_all([AppSetting(key=k, value=v) for k, v in old.items()])
+            db.commit()
+            resp = client.get("/settings")
+            assert resp.status_code == 200
+            assert resp.json() == before
+        finally:
+            db.rollback()
+            stored.delete(synchronize_session=False)
+            db.commit()
 
 
 # ---------------------------------------------------------------------------
-# reset_engine invoked exactly once on a model change, not on prefs-only
+# reset_engine invoked exactly once on a model change only
 # ---------------------------------------------------------------------------
 
 
 def test_llm_change_resets_engine(client, api_key, monkeypatch):
     """reset_engine() is called exactly once on a model PUT, never on
-    a preferences-only PUT."""
+    a PUT without a model."""
     import backend.query as query_mod
 
     calls = {"count": 0}
@@ -122,8 +132,8 @@ def test_llm_change_resets_engine(client, api_key, monkeypatch):
     assert resp.status_code == 200
     assert calls["count"] == 1
 
-    # Preferences-only change must NOT trigger another reset.
-    resp2 = client.put("/settings", json={"base_currency": "IDR"}, headers={"MONAI_API_KEY": api_key})
+    # A PUT without a model must NOT trigger another reset.
+    resp2 = client.put("/settings", json={}, headers={"MONAI_API_KEY": api_key})
     assert resp2.status_code == 200
     assert calls["count"] == 1
 

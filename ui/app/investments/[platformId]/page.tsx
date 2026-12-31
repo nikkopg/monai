@@ -4,46 +4,29 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 
-import { tokens, card, btnDark } from "../../styles";
+import { tokens, card, btnDark, pageTitle } from "../../styles";
 import HoldingModal from "../HoldingModal";
 import { BondLine, CouponSchedule } from "../BondLine";
 import type { BondInfo } from "../../lib/bond";
-import { extractDetail } from "../../lib/api";
+import { fmtPlain, send } from "../../lib/api";
 import { fmtAmount, fmtAmountSigned, fmtUsdPrice, rateHover } from "../../lib/money";
+import Pills from "../../components/Pills";
 import RowMenu from "../../components/RowMenu";
 import Skeleton, { Bone } from "../../components/Skeleton";
-import type { PlatformOption } from "../page";
+import { fmtQty, pnlColor, TickerBadge, withIdr } from "../format";
+import type { HoldingRow, PlatformOption } from "../page";
 
 // ---------------------------------------------------------------------------
 // Platform detail — drill into one platform's PnL and buy/sell history
-// (PLAT-01, D-08). Composition only: reuses the money/qty/badge/pnl helpers
-// and segmented-control + stat-card markup already established in
-// investments/page.tsx and TransactionModal.tsx (those helpers aren't
-// exported, so they're copied verbatim here rather than imported).
+// (PLAT-01, D-08). Composition only.
 // Fetches GET /api/platforms/{id}/detail + GET /api/portfolio-events?platform_id=
 // in parallel on mount, mirroring investments/page.tsx's load().
 // ---------------------------------------------------------------------------
 
-type PlatformDetailHolding = {
-  id: number;
-  ticker: string;
-  currency?: string | null; // absent means IDR
-  asset_type: string | null;
-  quantity: number;
-  avg_cost: number;
-  current_price: number | null;
-  current_value: number | null;
-  unrealized_pnl: number | null;
-  realized_pnl: number;
-  bond?: BondInfo | null; // asset_type 'bond' only (quick 261117-rw1)
-  // USD positions only (quick 261108-d2c); all null when no USD rate exists.
-  usd_avg_cost?: number | null;
-  usd_current_price?: number | null;
-  usd_current_value?: number | null;
-  usd_unrealized_pnl?: number | null;
-  usd_rate?: number | null;
-  usd_rate_date?: string | null;
-};
+type PlatformDetailHolding = Omit<
+  HoldingRow,
+  "platform_id" | "coingecko_id" | "price_source" | "price_fetched_at" | "is_stale"
+>;
 
 type PlatformDetail = {
   platform_id: number;
@@ -72,42 +55,9 @@ type PortfolioEvent = {
 
 const EDITABLE_SIDES = ["buy", "sell", "dividend"];
 
-const fmtPlain = (n: number) =>
-  new Intl.NumberFormat("en-US").format(Math.round(n));
 // A USD unit price can be a fraction of a cent: keep its digits (up to 12).
 const fmtEventPrice = (e: { price: number; currency?: string | null }) =>
   e.currency === "USD" ? fmtUsdPrice(e.price) : fmtPlain(e.price);
-const fmtSigned = (n: number) =>
-  new Intl.NumberFormat("en-US", { signDisplay: "always" }).format(
-    Math.round(n)
-  );
-
-// Green for gains, terracotta for losses — copied verbatim from
-// investments/page.tsx's pnlColor().
-const pnlColor = (n: number) =>
-  n >= 0 ? tokens.color.green : tokens.color.terracotta;
-
-// Quantity precision: up to 8dp for crypto, 2 for stocks/funds, trim zeros —
-// copied verbatim from investments/page.tsx's fmtQty().
-function fmtQty(n: number, assetType: string | null): string {
-  const dp = assetType === "crypto" ? 8 : 2;
-  return n
-    .toLocaleString("en-US", { maximumFractionDigits: dp })
-    .replace(/\.?0+$/, (m) => (m.includes(".") ? "" : m));
-}
-
-// Deterministic badge color per ticker — copied verbatim from
-// investments/page.tsx's badgeColor().
-// Sage lightened from #5a8f73 (ink 4.34:1) to #6fa287 (ink 5.56:1); every fill + text pair is >= 4.5:1.
-const BADGE_COLORS = ["#d8b26a", "#6fa287", "#2f6f4f", "#8fae9c", "#b5503f"];
-const badgeColor = (t: string) => {
-  let h = 0;
-  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
-  return BADGE_COLORS[h % BADGE_COLORS.length];
-};
-// Fills where ink text out-contrasts white.
-const BADGE_INK = new Set<string>([tokens.color.gold, "#6fa287", tokens.color.sageLight]);
-
 // event_type -> Title-cased label + Color-table-mapped hue (green
 // buy/deposit, terracotta sell/withdrawal, ink otherwise).
 const SIDE_LABELS: Record<string, string> = {
@@ -132,20 +82,10 @@ function sideColor(eventType: string): string {
 
 const muted = tokens.color.muted3;
 
-// USD figure on top, the IDR figure in small muted text underneath.
-const withIdr = (primary: string, idrText: string, title?: string) => (
-  <>
-    <span style={{ display: "block" }}>{primary}</span>
-    <span style={{ display: "block", fontSize: "var(--fs-xs, 12px)", color: muted }} title={title}>
-      {idrText}
-    </span>
-  </>
-);
-
 type Tab = "pnl" | "buysell";
-const TABS: { key: Tab; label: string }[] = [
-  { key: "pnl", label: "PnL" },
-  { key: "buysell", label: "Buy & Sell" },
+const TABS: { value: Tab; label: string }[] = [
+  { value: "pnl", label: "PnL" },
+  { value: "buysell", label: "Buy & Sell" },
 ];
 
 export default function PlatformDetailPage() {
@@ -159,8 +99,8 @@ export default function PlatformDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("pnl");
-  const [showLogEvent, setShowLogEvent] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<PortfolioEvent | null>(null);
+  // The event dialog: closed, logging a new event, or editing this one.
+  const [eventDialog, setEventDialog] = useState<PortfolioEvent | "new" | null>(null);
   // Per-invocation sequence token (CR-01): one flag per request, never one
   // shared boolean. A stale load() (older platformId, or an in-flight load
   // superseded by an onSaved refetch) fails isStale() and never touches state.
@@ -174,13 +114,9 @@ export default function PlatformDetailPage() {
       `Delete this ${e.event_type} of ${e.ticker} on ${e.date}?` +
       (e.transaction_id != null ? " The linked cash transaction will also be deleted." : "");
     if (!window.confirm(msg)) return;
-    try {
-      const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
-      if (r.ok) load({ silent: true });
-      else window.alert("Couldn't delete event: " + (await extractDetail(r)));
-    } catch (err) {
-      window.alert("Couldn't delete event: " + (err instanceof Error ? err.message : "Network error"));
-    }
+    const failed = await send(`/api/portfolio-events/${e.id}`, "DELETE");
+    if (failed !== null) window.alert("Couldn't delete event: " + failed);
+    else load({ silent: true });
   }
 
   async function load(opts?: { silent?: boolean }) {
@@ -344,17 +280,7 @@ export default function PlatformDetailPage() {
             <div>
               {/* The kind sits beside the h1, not inside it, so the heading reads as the name alone (F008). */}
               <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                <h1
-                  style={{
-                    fontFamily: tokens.font.serif,
-                    fontWeight: 400,
-                    fontSize: "var(--fs-title, 40px)",
-                    margin: 0,
-                    letterSpacing: "-.5px",
-                  }}
-                >
-                  {detail.platform_name}
-                </h1>
+                <h1 style={pageTitle}>{detail.platform_name}</h1>
                 {detail.kind && (
                   <span
                     style={{
@@ -387,58 +313,19 @@ export default function PlatformDetailPage() {
             <div style={statCard}>
               <div style={statLabel}>Realized</div>
               <div style={{ ...statValue, color: pnlColor(totalRealized) }}>
-                {fmtSigned(totalRealized)}
+                {fmtAmountSigned(totalRealized)}
               </div>
             </div>
             <div style={statCard}>
               <div style={statLabel}>Unrealized</div>
               <div style={{ ...statValue, color: pnlColor(totalUnrealized) }}>
-                {fmtSigned(totalUnrealized)}
+                {fmtAmountSigned(totalUnrealized)}
               </div>
             </div>
           </div>
 
-          {/* Segmented control (Component 10) — copied verbatim from
-              TransactionModal.tsx's segmented control markup. Phone size comes
-              from the shared .pill-track/.pill-btn, like Settings' provider toggle. */}
-          <div
-            className="pill-track"
-            style={{
-              display: "inline-flex",
-              background: tokens.color.sidebar,
-              border: `1px solid ${tokens.color.border2}`,
-              borderRadius: 12,
-              padding: 4,
-              marginBottom: "var(--stack, 18px)",
-            }}
-          >
-            {TABS.map((t) => {
-              const active = tab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  className="pill-btn"
-                  aria-pressed={active}
-                  onClick={() => setTab(t.key)}
-                  style={{
-                    border: "none",
-                    borderRadius: 9,
-                    padding: "8px 18px",
-                    fontSize: "var(--fs-pill, 14px)",
-                    minHeight: "var(--pill-h, 0px)",
-                    fontWeight: active ? 600 : 500,
-                    cursor: "pointer",
-                    color: active ? tokens.color.ink : tokens.color.muted3,
-                    background: active ? "#fff" : "transparent",
-                    boxShadow: active ? "0 1px 2px rgba(40,34,24,.12)" : "none",
-                    transition: "background-color .2s ease, color .2s ease, box-shadow .2s ease",
-                  }}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
+          <div style={{ display: "flex", marginBottom: "var(--stack, 18px)" }}>
+            <Pills options={TABS} value={tab} onChange={setTab} tap label="Platform view" />
           </div>
 
           {tab === "buysell" && (
@@ -447,7 +334,7 @@ export default function PlatformDetailPage() {
                 type="button"
                 className="tap44"
                 style={btnDark}
-                onClick={() => setShowLogEvent(true)}
+                onClick={() => setEventDialog("new")}
               >
                 + Log event
               </button>
@@ -488,23 +375,7 @@ export default function PlatformDetailPage() {
                           minWidth: 0,
                         }}
                       >
-                        <span
-                          style={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: 9,
-                            background: badgeColor(h.ticker),
-                            color: BADGE_INK.has(badgeColor(h.ticker)) ? tokens.color.ink : "#fff",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            fontSize: "var(--fs-xs, 12px)",
-                            fontWeight: 700,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {h.ticker.slice(0, 4)}
-                        </span>
+                        <TickerBadge ticker={h.ticker} />
                         <span style={{ minWidth: 0 }}>
                           <span style={{ fontWeight: 500, display: "block" }}>{h.ticker}</span>
                           {h.asset_type === "bond" && h.bond && <BondLine bond={h.bond} />}
@@ -582,7 +453,7 @@ export default function PlatformDetailPage() {
                           color: pnlColor(h.realized_pnl),
                         }}
                       >
-                        {fmtSigned(h.realized_pnl)}
+                        {fmtAmountSigned(h.realized_pnl)}
                       </span>
                       <span
                         style={{
@@ -599,10 +470,10 @@ export default function PlatformDetailPage() {
                         {h.usd_unrealized_pnl != null
                           ? withIdr(
                               fmtAmountSigned(h.usd_unrealized_pnl, "USD"),
-                              `${fmtSigned(h.unrealized_pnl ?? 0)} IDR`
+                              `${fmtAmountSigned(h.unrealized_pnl ?? 0)} IDR`
                             )
                           : h.unrealized_pnl != null
-                            ? fmtSigned(h.unrealized_pnl)
+                            ? fmtAmountSigned(h.unrealized_pnl)
                             : "–"}
                       </span>
                       <span
@@ -653,24 +524,7 @@ export default function PlatformDetailPage() {
                         gap: 8,
                       }}
                     >
-                      <span
-                        aria-hidden="true"
-                        style={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: 7,
-                          background: badgeColor(e.ticker),
-                          color: BADGE_INK.has(badgeColor(e.ticker)) ? tokens.color.ink : "#fff",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          fontSize: 9,
-                          fontWeight: 700,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {e.ticker.slice(0, 4)}
-                      </span>
+                      <TickerBadge ticker={e.ticker} small />
                       {e.ticker}
                     </span>
                     <span
@@ -716,7 +570,7 @@ export default function PlatformDetailPage() {
                         <RowMenu
                           label={`Event options: ${e.event_type} of ${e.ticker} on ${e.date}`}
                           items={[
-                            { label: "Edit", onSelect: () => setEditingEvent(e) },
+                            { label: "Edit", onSelect: () => setEventDialog(e) },
                             { label: "Delete", destructive: true, onSelect: () => deleteEvent(e) },
                           ]}
                         />
@@ -740,32 +594,7 @@ export default function PlatformDetailPage() {
               />
             ))}
 
-          {editingEvent && (
-            <HoldingModal
-              platforms={
-                platformOptions.length > 0
-                  ? platformOptions
-                  : [{ id: Number(platformId), name: detail.platform_name }]
-              }
-              defaultPlatformId={Number(platformId)}
-              positions={detail.holdings.map((h) => ({
-                ticker: h.ticker,
-                platformId: Number(platformId),
-                currency: h.currency ?? "IDR",
-                quantity: h.quantity,
-              }))}
-              editEvent={{
-                ...editingEvent,
-                // LOAD-BEARING: the PUT quantity is the FILLED quantity; sending the
-                // stored one back would apply a coin fee a second time.
-                quantity: editingEvent.filled_quantity ?? editingEvent.quantity,
-                event_type: editingEvent.event_type as "buy" | "sell" | "dividend",
-              }}
-              onClose={() => setEditingEvent(null)}
-              onSaved={() => load({ silent: true })}
-            />
-          )}
-          {showLogEvent && (
+          {eventDialog && (
             <HoldingModal
               platforms={
                 platformOptions.length > 0
@@ -782,7 +611,18 @@ export default function PlatformDetailPage() {
                 currency: h.currency ?? "IDR",
                 quantity: h.quantity,
               }))}
-              onClose={() => setShowLogEvent(false)}
+              editEvent={
+                eventDialog === "new"
+                  ? undefined
+                  : {
+                      ...eventDialog,
+                      // LOAD-BEARING: the PUT quantity is the FILLED quantity; sending the
+                      // stored one back would apply a coin fee a second time.
+                      quantity: eventDialog.filled_quantity ?? eventDialog.quantity,
+                      event_type: eventDialog.event_type as "buy" | "sell" | "dividend",
+                    }
+              }
+              onClose={() => setEventDialog(null)}
               onSaved={() => load({ silent: true })}
             />
           )}

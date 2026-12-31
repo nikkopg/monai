@@ -1,12 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 
-import { tokens, card, input, btn, btnGhost, categoryPalette } from "../styles";
+import { tokens, input, btn, btnGhost, categoryPalette } from "../styles";
+import { extractDetail, send } from "../lib/api";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";
-import useDialog from "../components/useDialog";
 
 // ---------------------------------------------------------------------------
 // CategoryManager (Settings) — recursive tree manager for the category
@@ -84,29 +83,6 @@ function descendantIds(node: CategoryNode): Set<number> {
   return ids;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  const n = parseInt(clean, 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-async function extractDetail(r: Response): Promise<string> {
-  let detail = `HTTP ${r.status}`;
-  try {
-    const errBody = await r.json();
-    detail =
-      typeof errBody?.detail === "string"
-        ? errBody.detail
-        : errBody?.detail?.message ?? detail;
-  } catch {
-    // keep the status-based detail
-  }
-  return detail;
-}
-
 const badgeStyle: React.CSSProperties = {
   fontSize: "var(--fs-xs, 12px)",
   // muted text on the border tint was 2.85:1; on tint2 it passes 4.5:1.
@@ -125,6 +101,7 @@ export default function CategoryManager({ isAdmin }: Props) {
   const [deleteFlow, setDeleteFlow] = useState<DeleteFlow>({ stage: "idle" });
   const [mergeFlow, setMergeFlow] = useState<MergeFlow>({ stage: "idle" });
   const [error, setError] = useState<string | null>(null);
+  const mergeSelect = useRef<HTMLSelectElement>(null);
 
   async function loadCategories() {
     try {
@@ -169,55 +146,37 @@ export default function CategoryManager({ isAdmin }: Props) {
     setEditFlow({ mode: "idle" });
   }
 
+  /** Send a change; false (with the error on screen) when it did not go through. */
+  async function mutate(verb: string, ...req: Parameters<typeof send>): Promise<boolean> {
+    setError(null);
+    const fail = await send(...req);
+    if (fail !== null) setError(`Couldn't ${verb} category: ${fail}. Nothing was changed.`);
+    return fail === null;
+  }
+
   async function saveAdd() {
     if (editFlow.mode !== "add") return;
     const { parentId, name, color, icon, kind } = editFlow;
-    setError(null);
-    try {
-      const body: Record<string, unknown> = { name, parent_id: parentId, icon: icon || null };
-      if (parentId === null) {
-        body.kind = kind;
-        body.color = color;
-      } else if (color) {
-        body.color = color;
-      }
-      const r = await fetch("/api/categories", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        setEditFlow({ mode: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't add category: ${await extractDetail(r)}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(`Couldn't add category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
+    const body: Record<string, unknown> = { name, parent_id: parentId, icon: icon || null };
+    if (parentId === null) {
+      body.kind = kind;
+      body.color = color;
+    } else if (color) {
+      body.color = color;
     }
+    if (!(await mutate("add", "/api/categories", "POST", body))) return;
+    setEditFlow({ mode: "idle" });
+    await loadCategories();
   }
 
   async function saveEdit() {
     if (editFlow.mode !== "edit") return;
     const { node, name, color, icon } = editFlow;
-    setError(null);
-    try {
-      const body: Record<string, unknown> = { color, icon: icon || null };
-      if (!node.is_system) body.name = name;
-      const r = await fetch(`/api/categories/${node.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        setEditFlow({ mode: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't edit category: ${await extractDetail(r)}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(`Couldn't edit category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-    }
+    const body: Record<string, unknown> = { color, icon: icon || null };
+    if (!node.is_system) body.name = name;
+    if (!(await mutate("edit", `/api/categories/${node.id}`, "PUT", body))) return;
+    setEditFlow({ mode: "idle" });
+    await loadCategories();
   }
 
   async function attemptDelete(node: CategoryNode) {
@@ -272,20 +231,9 @@ export default function CategoryManager({ isAdmin }: Props) {
   async function confirmReassignDelete() {
     if (deleteFlow.stage !== "reassign") return;
     const { node, targetId } = deleteFlow;
-    setError(null);
-    try {
-      const r = await fetch(`/api/categories/${node.id}?reassign_to=${targetId}`, { method: "DELETE" });
-      if (r.ok) {
-        setDeleteFlow({ stage: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't delete category: ${await extractDetail(r)}. Nothing was changed.`);
-        setDeleteFlow({ stage: "idle" });
-      }
-    } catch (e) {
-      setError(`Couldn't delete category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-      setDeleteFlow({ stage: "idle" });
-    }
+    const ok = await mutate("delete", `/api/categories/${node.id}?reassign_to=${targetId}`, "DELETE");
+    setDeleteFlow({ stage: "idle" });
+    if (ok) await loadCategories();
   }
 
   function openMergePicker(from: CategoryNode) {
@@ -302,24 +250,9 @@ export default function CategoryManager({ isAdmin }: Props) {
   async function submitMerge() {
     if (mergeFlow.stage !== "confirming") return;
     const { from, into } = mergeFlow;
-    setError(null);
-    try {
-      const r = await fetch("/api/categories/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from_name: from.name, into_name: into }),
-      });
-      if (r.ok) {
-        setMergeFlow({ stage: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't merge category: ${await extractDetail(r)}. Nothing was changed.`);
-        setMergeFlow({ stage: "idle" });
-      }
-    } catch (e) {
-      setError(`Couldn't merge category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-      setMergeFlow({ stage: "idle" });
-    }
+    const ok = await mutate("merge", "/api/categories/merge", "POST", { from_name: from.name, into_name: into });
+    setMergeFlow({ stage: "idle" });
+    if (ok) await loadCategories();
   }
 
   function renderChip(node: CategoryNode) {
@@ -333,7 +266,7 @@ export default function CategoryManager({ isAdmin }: Props) {
           width: 22,
           height: 22,
           borderRadius: tokens.radius.pill,
-          background: hexToRgba(hex, 0.16),
+          background: `color-mix(in srgb, ${hex} 16%, transparent)`,
           fontSize: "var(--fs-body, 13px)",
           flexShrink: 0,
         }}
@@ -348,25 +281,13 @@ export default function CategoryManager({ isAdmin }: Props) {
     allowInherit: boolean,
     onPick: (hex: string | null) => void
   ) {
+    const swatches: { name: string; hex: string | null }[] = [
+      ...(allowInherit ? [{ name: "Inherit parent color", hex: null }] : []),
+      ...categoryPalette,
+    ];
     return (
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
-        {allowInherit && (
-          <button
-            type="button"
-            title="Inherit parent color"
-            onClick={() => onPick(null)}
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: tokens.radius.pill,
-              border: selected === null ? `2px solid ${tokens.color.green}` : `1px solid ${tokens.color.border2}`,
-              background: tokens.color.sidebar,
-              cursor: "pointer",
-              padding: 0,
-            }}
-          />
-        )}
-        {categoryPalette.map((sw) => (
+        {swatches.map((sw) => (
           <button
             key={sw.name}
             type="button"
@@ -377,7 +298,7 @@ export default function CategoryManager({ isAdmin }: Props) {
               height: 18,
               borderRadius: tokens.radius.pill,
               border: selected === sw.hex ? `2px solid ${tokens.color.green}` : `1px solid ${tokens.color.border2}`,
-              background: sw.hex,
+              background: sw.hex ?? tokens.color.sidebar,
               cursor: "pointer",
               padding: 0,
             }}
@@ -387,9 +308,50 @@ export default function CategoryManager({ isAdmin }: Props) {
     );
   }
 
+  /** Name, swatches, icon, Save and Cancel: the same controls for adding and editing. */
+  function renderFields(flow: Exclude<EditFlow, { mode: "idle" }>, onSave: () => void) {
+    const adding = flow.mode === "add";
+    return (
+      <>
+        {!adding && flow.node.is_system ? (
+          <span style={{ fontSize: "var(--fs-body, 13px)", marginLeft: 4 }}>{flow.node.name}</span>
+        ) : (
+          <input
+            style={{ ...input, width: adding ? 160 : 180 }}
+            value={flow.name}
+            placeholder={adding ? "Category name" : undefined}
+            onChange={(e) => setEditFlow({ ...flow, name: e.target.value })}
+          />
+        )}
+        {adding && flow.parentId === null && (
+          <select
+            style={{ ...input, width: 100 }}
+            value={flow.kind}
+            onChange={(e) => setEditFlow({ ...flow, kind: e.target.value })}
+          >
+            <option value="expense">expense</option>
+            <option value="income">income</option>
+          </select>
+        )}
+        {renderSwatchPicker(flow.color, !adding || flow.parentId !== null, (hex) => setEditFlow({ ...flow, color: hex }))}
+        <input
+          style={{ ...input, width: 60 }}
+          value={flow.icon}
+          placeholder="emoji"
+          onChange={(e) => setEditFlow({ ...flow, icon: e.target.value })}
+        />
+        <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={onSave}>
+          Save
+        </button>
+        <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
+          Cancel
+        </button>
+      </>
+    );
+  }
+
   function renderAddRow(depth: number) {
     if (editFlow.mode !== "add") return null;
-    const { name, color, icon, kind, parentId } = editFlow;
     return (
       <div
         style={{
@@ -402,35 +364,7 @@ export default function CategoryManager({ isAdmin }: Props) {
           flexWrap: "wrap",
         }}
       >
-        <input
-          style={{ ...input, width: 160 }}
-          value={name}
-          placeholder="Category name"
-          onChange={(e) => setEditFlow({ ...editFlow, name: e.target.value })}
-        />
-        {parentId === null && (
-          <select
-            style={{ ...input, width: 100 }}
-            value={kind}
-            onChange={(e) => setEditFlow({ ...editFlow, kind: e.target.value })}
-          >
-            <option value="expense">expense</option>
-            <option value="income">income</option>
-          </select>
-        )}
-        {renderSwatchPicker(color, parentId !== null, (hex) => setEditFlow({ ...editFlow, color: hex }))}
-        <input
-          style={{ ...input, width: 60 }}
-          value={icon}
-          placeholder="emoji"
-          onChange={(e) => setEditFlow({ ...editFlow, icon: e.target.value })}
-        />
-        <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={saveAdd}>
-          Save
-        </button>
-        <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
-          Cancel
-        </button>
+        {renderFields(editFlow, saveAdd)}
       </div>
     );
   }
@@ -498,28 +432,7 @@ export default function CategoryManager({ isAdmin }: Props) {
 
           {activeEdit ? (
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
-              {activeEdit.node.is_system ? (
-                <span style={{ fontSize: "var(--fs-body, 13px)", marginLeft: 4 }}>{activeEdit.node.name}</span>
-              ) : (
-                <input
-                  style={{ ...input, width: 180 }}
-                  value={activeEdit.name}
-                  onChange={(e) => setEditFlow({ ...activeEdit, name: e.target.value })}
-                />
-              )}
-              {renderSwatchPicker(activeEdit.color, true, (hex) => setEditFlow({ ...activeEdit, color: hex }))}
-              <input
-                style={{ ...input, width: 60 }}
-                value={activeEdit.icon}
-                placeholder="emoji"
-                onChange={(e) => setEditFlow({ ...activeEdit, icon: e.target.value })}
-              />
-              <button type="button" style={{ ...btn, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={saveEdit}>
-                Save
-              </button>
-              <button type="button" style={{ ...btnGhost, padding: "4px 10px", fontSize: "var(--fs-xs, 12px)" }} onClick={cancelEdit}>
-                Cancel
-              </button>
+              {renderFields(activeEdit, saveEdit)}
             </div>
           ) : (
             <>
@@ -608,43 +521,29 @@ export default function CategoryManager({ isAdmin }: Props) {
       )}
 
       {mergeFlow.stage === "picking" && (
-        <MergePicker onClose={() => setMergeFlow({ stage: "idle" })}>
-            <p id="merge-picker-title" style={{ fontSize: "var(--fs-body, 14px)", margin: "0 0 16px", color: tokens.color.text }}>
-              Merge &quot;{mergeFlow.from.name}&quot; into which category?
-            </p>
-            <select
-              style={{ ...input, marginBottom: 16 }}
-              value={mergeFlow.into}
-              onChange={(e) => setMergeFlow({ ...mergeFlow, into: e.target.value })}
-            >
-              {flat
-                .filter((c) => c.id !== mergeFlow.from.id)
-                .map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-            </select>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                onClick={() => setMergeFlow({ stage: "idle" })}
-                style={{
-                  background: "transparent",
-                  color: tokens.color.muted,
-                  border: "none",
-                  padding: "8px 16px",
-                  fontSize: "var(--fs-body, 14px)",
-                  cursor: "pointer",
-                }}
-              >
-                Cancel
-              </button>
-              <button type="button" style={btn} onClick={proceedToMergeConfirm}>
-                Merge categories
-              </button>
-            </div>
-        </MergePicker>
+        <ConfirmDialog
+          message={`Merge "${mergeFlow.from.name}" into which category?`}
+          confirmLabel="Merge categories"
+          confirmTone="primary"
+          initialFocus={mergeSelect}
+          onCancel={() => setMergeFlow({ stage: "idle" })}
+          onConfirm={proceedToMergeConfirm}
+        >
+          <select
+            ref={mergeSelect}
+            style={input}
+            value={mergeFlow.into}
+            onChange={(e) => setMergeFlow({ ...mergeFlow, into: e.target.value })}
+          >
+            {flat
+              .filter((c) => c.id !== mergeFlow.from.id)
+              .map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+          </select>
+        </ConfirmDialog>
       )}
 
       {mergeFlow.stage === "confirming" && (
@@ -656,37 +555,5 @@ export default function CategoryManager({ isAdmin }: Props) {
         />
       )}
     </>
-  );
-}
-
-// The merge picker's modal shell: a named dialog with focus, Escape and Tab
-// handling (design review 2026-11-21 F002).
-function MergePicker({ onClose, children }: { onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useDialog(ref, onClose);
-  return (
-    <div
-      ref={ref}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="merge-picker-title"
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15,17,21,0.72)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 200,
-      }}
-      onClick={onClose}
-    >
-      <div
-        style={{ ...card, maxWidth: 360, width: "100%", padding: 24, margin: 0 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-      </div>
-    </div>
   );
 }

@@ -1,8 +1,6 @@
 // ---------------------------------------------------------------------------
 // ProposalDiff — the before -> after diff the chat ProposalCard has rendered
 // since v1.1, extracted unchanged so chat and the Inbox share it.
-// `dimColor` defaults to the chat colour so chat output is identical; the Inbox
-// passes muted3 because the UI-SPEC bans the lighter tone for new text.
 // Primitive-valued output is unchanged; object values render as JSON text, and
 // an unknown row shape or an empty before/after object falls back to the row's
 // own key: value lines, so a row never renders an empty body. Callers strip
@@ -27,9 +25,9 @@ function show(v: unknown): string {
   return v !== null && typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-export function ProposalDiff({
+export default function ProposalDiff({
   rows,
-  dimColor = tokens.color.muted2,
+  dimColor = tokens.color.muted3,
 }: {
   rows: DiffRow[];
   dimColor?: string;
@@ -39,6 +37,17 @@ export function ProposalDiff({
   const dim = { color: dimColor };
   const rowBorder = (i: number) =>
     i > 0 ? `1px solid ${tokens.color.borderInner}` : undefined;
+
+  const fields = (i: number, obj: object, style?: { color: string }) => (
+    <div key={i} style={{ padding: "6px 0", borderTop: rowBorder(i) }}>
+      {Object.entries(obj).map(([k, v]) => (
+        <div key={k}>
+          <span style={dim}>{k}: </span>
+          <span style={style}>{show(v ?? "–")}</span>
+        </div>
+      ))}
+    </div>
+  );
 
   if (!rows || rows.length === 0) return null;
 
@@ -79,30 +88,8 @@ export function ProposalDiff({
             </div>
           );
         }
-        if (!row.before && row.after && Object.keys(row.after).length > 0) {
-          return (
-            <div key={i} style={{ padding: "6px 0", borderTop: rowBorder(i) }}>
-              {Object.entries(row.after).map(([k, v]) => (
-                <div key={k}>
-                  <span style={dim}>{k}: </span>
-                  <span style={add}>{show(v ?? "–")}</span>
-                </div>
-              ))}
-            </div>
-          );
-        }
-        if (row.before && !row.after && Object.keys(row.before).length > 0) {
-          return (
-            <div key={i} style={{ padding: "6px 0", borderTop: rowBorder(i) }}>
-              {Object.entries(row.before).map(([k, v]) => (
-                <div key={k}>
-                  <span style={dim}>{k}: </span>
-                  <span style={del}>{show(v ?? "–")}</span>
-                </div>
-              ))}
-            </div>
-          );
-        }
+        if (!row.before && row.after && Object.keys(row.after).length > 0) return fields(i, row.after, add);
+        if (row.before && !row.after && Object.keys(row.before).length > 0) return fields(i, row.before, del);
         if (row.before && row.after) {
           const changedKeys = Object.keys(row.after).filter(
             (k) => show(row.after![k]) !== show(row.before![k])
@@ -128,24 +115,14 @@ export function ProposalDiff({
           );
         }
         // Unknown shape: show the row's own fields.
-        const fields = Object.entries(row);
-        if (fields.length === 0) {
+        if (Object.keys(row).length === 0) {
           return (
             <div key={i} style={{ ...dim, fontSize: "var(--fs-xs, 12px)" }}>
               (no row details)
             </div>
           );
         }
-        return (
-          <div key={i} style={{ padding: "6px 0", borderTop: rowBorder(i) }}>
-            {fields.map(([k, v]) => (
-              <div key={k}>
-                <span style={dim}>{k}: </span>
-                <span>{show(v ?? "–")}</span>
-              </div>
-            ))}
-          </div>
-        );
+        return fields(i, row);
       })}
       {remainder > 0 && (
         <div style={{ ...dim, fontSize: "var(--fs-xs, 12px)", marginTop: 6 }}>
@@ -155,5 +132,3 @@ export function ProposalDiff({
     </div>
   );
 }
-
-export default ProposalDiff;

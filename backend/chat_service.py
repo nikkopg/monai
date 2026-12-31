@@ -25,7 +25,7 @@ import uuid
 
 import anyio
 from llama_index.core.llms import ChatMessage, MessageRole
-from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 
 from backend import agent_loop, chat_tools, config, ext_calls, mcp_client, query, scope, tools, users
 from backend.chat_history import _pairs, _provenance, _stamp, plan_history
@@ -66,6 +66,23 @@ class ReplaceConflict(Exception):
     be redone (the route maps this to 409)."""
 
 
+def _proposal_ids(parts_list) -> set[uuid.UUID]:
+    """Proposal ids named in stored message parts; malformed entries are ignored."""
+    ids: set[uuid.UUID] = set()
+    for parts in parts_list:
+        for p in (parts or {}).get("proposals", []):
+            try:
+                ids.add(uuid.UUID(p["id"]))
+            except (ValueError, KeyError, TypeError):
+                pass
+    return ids
+
+
+def _msg_dict(m: Message) -> dict:
+    return {"id": m.id, "seq": m.seq, "role": m.role, "content": m.content,
+            "status": m.status, "created_at": m.created_at, "parts": m.parts}
+
+
 def _replace_branch(db, thread_id: uuid.UUID, question: str, replace_from: uuid.UUID) -> None:
     """Supersede pending chat proposals, then delete the target message and
     everything after it (D-18, D-19). Caller commits, so it is all-or-nothing.
@@ -84,13 +101,7 @@ def _replace_branch(db, thread_id: uuid.UUID, question: str, replace_from: uuid.
     doomed = db.execute(
         select(Message).where(Message.thread_id == thread_id, Message.seq >= target.seq)
     ).scalars().all()
-    ids: set[uuid.UUID] = set()
-    for m in doomed:
-        for p in (m.parts or {}).get("proposals", []):
-            try:
-                ids.add(uuid.UUID(p["id"]))
-            except (ValueError, KeyError, TypeError):
-                pass
+    ids = _proposal_ids(m.parts for m in doomed)
     locked = db.execute(
         select(Proposal)
         .where(or_(Proposal.id.in_(ids), Proposal.message_id.in_([m.id for m in doomed])))
@@ -144,24 +155,12 @@ def _begin_turn(
         if replace_from is not None:
             _replace_branch(db, thread_id, question, replace_from)
         prior = [
-            {
-                "role": m.role,
-                "content": m.content,
-                "status": m.status,
-                "parts": m.parts,
-                "created_at": m.created_at,
-                "seq": m.seq,
-            }
+            _msg_dict(m)
             for m in db.execute(
                 select(Message).where(Message.thread_id == thread_id).order_by(Message.seq)
             ).scalars()
         ]
-        seq = (
-            db.execute(
-                select(func.max(Message.seq)).where(Message.thread_id == thread_id)
-            ).scalar()
-            or 0
-        ) + 1
+        seq = (prior[-1]["seq"] if prior else 0) + 1
         user = Message(
             thread_id=thread_id, seq=seq, role="user", content=question,
             status="complete", parts={},
@@ -347,11 +346,9 @@ async def _import_stream(run: query.Run, attachment_id: str):
     yield query._sse({"type": "tool_result", "step": step, "call_id": "c0-0",
                       "ms": round((time.monotonic() - t0) * 1000), "sources": []})
     proposals = await asyncio.to_thread(query._extract_proposals, [step])
-    first = proposals[0] if proposals else None
     yield query._sse({
         "type": "answer", "text": answer, "trace": [step], "model": None, "provider": None,
-        "proposals": proposals, "proposal_id": first["id"] if first else None,
-        "proposal_token": first["token"] if first else None,
+        "proposals": proposals,
     })
     yield query._DONE
 
@@ -463,19 +460,12 @@ def _load_for_compaction(thread_id: uuid.UUID):
         except scope.NotFound:
             return None
         msgs = [
-            {"id": m.id, "seq": m.seq, "role": m.role, "content": m.content,
-             "status": m.status, "parts": m.parts, "created_at": m.created_at}
+            _msg_dict(m)
             for m in db.execute(
                 select(Message).where(Message.thread_id == thread_id).order_by(Message.seq)
             ).scalars()
         ]
-        ids: set[uuid.UUID] = set()
-        for m in msgs:
-            for p in (m["parts"] or {}).get("proposals", []):
-                try:
-                    ids.add(uuid.UUID(p["id"]))
-                except (ValueError, KeyError, TypeError):
-                    pass
+        ids = _proposal_ids(m["parts"] for m in msgs)
         outcomes = {
             str(r.id): (r.operation, r.status)
             for r in (
@@ -668,13 +658,7 @@ def thread_detail(db, thread_id: uuid.UUID) -> dict | None:
             select(Message).where(Message.thread_id == thread_id).order_by(Message.seq)
         ).scalars()
     )
-    wanted: set[uuid.UUID] = set()
-    for m in msgs:
-        for p in (m.parts or {}).get("proposals", []):
-            try:
-                wanted.add(uuid.UUID(p["id"]))
-            except (ValueError, KeyError, TypeError):
-                pass
+    wanted = _proposal_ids(m.parts for m in msgs)
     live = {
         r.id: r
         for r in (
@@ -701,10 +685,7 @@ def thread_detail(db, thread_id: uuid.UUID) -> dict | None:
                      "status": row.status, "expires_at": row.expires_at, "channel": row.channel}
                 )
         parts["proposals"] = entries
-        out.append(
-            {"id": m.id, "seq": m.seq, "role": m.role, "content": m.content,
-             "status": m.status, "created_at": m.created_at, "parts": parts}
-        )
+        out.append({**_msg_dict(m), "parts": parts})
     atts = db.execute(
         select(Attachment).where(Attachment.thread_id == thread_id).order_by(Attachment.created_at, Attachment.id)
     ).scalars()
