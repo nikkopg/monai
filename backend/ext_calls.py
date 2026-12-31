@@ -173,12 +173,6 @@ def expire_one(call_id) -> bool:
     return bool(rows)
 
 
-def expire_due(db: Session) -> None:
-    """Expire every pending row past its TTL. Uses the caller's session and commits."""
-    _close(db, "expires_at <= now()", {}, "expired", "expiry")
-    db.commit()
-
-
 def sweep_thread(db: Session, thread_id, active_turn: str | None) -> None:
     """Expire a thread's pending rows that no running turn is waiting on, and its stuck
     receipts. The active turn's own rows are left to its waiter (A-08). Commits."""

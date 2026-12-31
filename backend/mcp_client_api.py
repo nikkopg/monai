@@ -236,14 +236,6 @@ def _tool_status(t, known: dict) -> str:
     return "unchanged" if known[t.name] == mcp_client.tool_sha(t) else "changed"
 
 
-def _store_changed_count(server_id: uuid.UUID, n: int) -> None:
-    with get_session_sync() as db:
-        row = db.get(McpServer, server_id)
-        if row is not None:  # deleted while we were connecting
-            row.changed_count = n
-            db.commit()
-
-
 @router.post("/mcp-servers/{server_id}/test", response_model=McpTestOut,
              dependencies=[Depends(require_api_key), Depends(require_admin)])
 async def test_server(server_id: uuid.UUID):
@@ -258,7 +250,7 @@ async def test_server(server_id: uuid.UUID):
             "status": _tool_status(t, known),
         })
     if approved:  # the only write: a cache of how many tools need a second look (PC-16)
-        await asyncio.to_thread(_store_changed_count, server_id, sum(o["status"] != "unchanged" for o in out))
+        await asyncio.to_thread(mcp_client._store_changed, {server_id: sum(o["status"] != "unchanged" for o in out)})
     return {
         "tools_hash": mcp_client.tools_hash(tools), "tools": out,
         "removed": sorted(set(known) - {t.name for t in tools}), "policies": policies,

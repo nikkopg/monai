@@ -9,7 +9,6 @@ from sqlalchemy import text
 
 from backend import attachments as att
 from backend.attachments import (
-    infer_decimal_sep,
     infer_decimal_sep_with_evidence,
     parse_amount,
 )
@@ -80,7 +79,7 @@ def test_exact_decimal_serialisation():
     ],
 )
 def test_infer_decimal_sep(values, want):
-    assert infer_decimal_sep(values) == want
+    assert infer_decimal_sep_with_evidence(values)[0] == want
 
 
 def test_no_evidence_defaults_to_idr_and_reads_thousands():
@@ -105,7 +104,7 @@ def test_default_is_the_tie_answer_and_evidence_wins():
     (["100", "500"], ","),
 ])
 def test_comma_groups_of_three_are_thousands_without_other_evidence(values, want):
-    assert infer_decimal_sep(values) == want
+    assert infer_decimal_sep_with_evidence(values)[0] == want
     if want == ".":
         assert infer_decimal_sep_with_evidence(values) == (".", "none")  # still flagged
         assert parse_amount("250,000", want) == Decimal(250000)
