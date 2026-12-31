@@ -45,7 +45,7 @@ def _parse_date(value: str) -> datetime:
     raise ValueError(f"Unrecognized date format: {value!r}")
 
 
-def parse_csv(text_content: str, primary_currency: str | None = None) -> tuple[list[dict], int, str]:
+def parse_csv(text_content: str) -> tuple[list[dict], int, str]:
     """
     Parse Wallet CSV text into normalized transaction dicts.
 
@@ -73,7 +73,7 @@ def parse_csv(text_content: str, primary_currency: str | None = None) -> tuple[l
 
     rows: list[dict] = []
     skipped = 0
-    detected = primary_currency
+    detected: str | None = None
 
     for raw in reader:
         row = {k.strip().lower(): (v or "").strip() for k, v in raw.items() if k}
