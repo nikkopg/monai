@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { tokens, card, btnDark, btnText, notice } from "../styles";
+import { tokens, card, btnDark, btnText, notice, pageTitle } from "../styles";
 import { sectionTitle, columnHeader, groupRow } from "./sectionStyles";
 import { type Platform } from "./PlatformManager";
 import ClosedPositions, { type ClosedPosition } from "./ClosedPositions";
@@ -277,19 +277,7 @@ export default function InvestmentsPage() {
 
   return (
     <div className="tab-in" style={{ padding: "40px 44px 60px" }}>
-      <div style={{ marginBottom: 28 }}>
-        <h1
-          style={{
-            fontFamily: tokens.font.serif,
-            fontWeight: 400,
-            fontSize: "var(--fs-title, 40px)",
-            margin: 0,
-            letterSpacing: "-.5px",
-          }}
-        >
-          Investments
-        </h1>
-      </div>
+      <h1 style={{ ...pageTitle, margin: "0 0 28px" }}>Investments</h1>
 
       {loading ? (
         <Skeleton pulse label="Loading your portfolio">

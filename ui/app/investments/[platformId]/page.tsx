@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 
-import { tokens, card, btnDark } from "../../styles";
+import { tokens, card, btnDark, pageTitle } from "../../styles";
 import HoldingModal from "../HoldingModal";
 import { BondLine, CouponSchedule } from "../BondLine";
 import type { BondInfo } from "../../lib/bond";
@@ -280,17 +280,7 @@ export default function PlatformDetailPage() {
             <div>
               {/* The kind sits beside the h1, not inside it, so the heading reads as the name alone (F008). */}
               <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                <h1
-                  style={{
-                    fontFamily: tokens.font.serif,
-                    fontWeight: 400,
-                    fontSize: "var(--fs-title, 40px)",
-                    margin: 0,
-                    letterSpacing: "-.5px",
-                  }}
-                >
-                  {detail.platform_name}
-                </h1>
+                <h1 style={pageTitle}>{detail.platform_name}</h1>
                 {detail.kind && (
                   <span
                     style={{
