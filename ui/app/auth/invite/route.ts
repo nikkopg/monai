@@ -8,14 +8,11 @@
  * so only the password is retyped. The password is never logged, echoed or put in
  * a URL, and the invite stays unspent on every refusal.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 
 import { passwordProblem } from "../../lib/password";
-import { cookieShaped, sameOrigin, SESSION_COOKIE } from "../../lib/session";
-
-const NO_STORE = { "Cache-Control": "no-store" };
-
-const redirect = (to: string) => new NextResponse(null, { status: 303, headers: { Location: to, ...NO_STORE } });
+import { cookieShaped, sameOrigin } from "../../lib/session";
+import { forbidden, postBackend, readForm, redirect, setSession, text } from "../relay";
 
 type Code = "taken" | "name" | "display" | "short" | "long" | "mismatch" | "down";
 
@@ -28,21 +25,12 @@ const BACKEND_DETAIL: Record<string, Code> = {
 };
 
 export async function POST(req: NextRequest) {
-  if (!sameOrigin(req.headers)) return new NextResponse("Sign-up must come from monai itself.", { status: 403, headers: NO_STORE });
-  let form: FormData | null = null;
-  try {
-    form = await req.formData();
-  } catch {
-    /* an unreadable body is an empty form */
-  }
-  const str = (k: string) => {
-    const v = form?.get(k);
-    return typeof v === "string" ? v : "";
-  };
-  const token = str("token");
+  if (!sameOrigin(req.headers)) return forbidden("Sign-up must come from monai itself.");
+  const form = await readForm(req);
+  const token = text(form, "token");
   if (!cookieShaped(token)) return redirect("/login");
-  const username = str("username");
-  const displayName = str("display_name");
+  const username = text(form, "username");
+  const displayName = text(form, "display_name");
   const back = (e?: Code) => {
     const q = new URLSearchParams();
     if (e) q.set("e", e);
@@ -52,35 +40,18 @@ export async function POST(req: NextRequest) {
     return redirect(`/invite/${token}${qs ? `?${qs}` : ""}`);
   };
 
-  const pass = str("password");
-  const problem = passwordProblem(pass, str("confirm"));
+  const pass = text(form, "password");
+  const problem = passwordProblem(pass, text(form, "confirm"));
   if (problem) return back(problem);
 
-  let res: Response;
-  try {
-    res = await fetch(`${process.env.MONAI_API || "http://127.0.0.1:8001"}/auth/invite`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", MONAI_API_KEY: process.env.MONAI_API_KEY ?? "" },
-      body: JSON.stringify({ token, username, display_name: displayName || undefined, password: pass }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch {
-    return back("down");
-  }
-  const body = (await res.json().catch(() => null)) as { token?: unknown; detail?: unknown } | null;
+  const res = await postBackend("/auth/invite", { token, username, display_name: displayName || undefined, password: pass }, 10000);
+  if (!res) return back("down");
+  const { status, body } = res;
   // 400 means used, expired or invalid; the page says which. No u or n: nothing to refill on a dead link.
-  if (res.status === 400) return redirect(`/invite/${token}`);
-  if (res.status === 422) return back(BACKEND_DETAIL[String(body?.detail)] ?? "down");
+  if (status === 400) return redirect(`/invite/${token}`);
+  if (status === 422) return back(BACKEND_DETAIL[String(body?.detail)] ?? "down");
   const session = typeof body?.token === "string" ? body.token : "";
-  if (res.status !== 200 || !cookieShaped(session)) return back("down");
+  if (status !== 200 || !cookieShaped(session)) return back("down");
 
-  const ok = redirect("/welcome");
-  ok.cookies.set(SESSION_COOKIE, session, {
-    httpOnly: true,
-    sameSite: "strict",
-    path: "/",
-    secure: req.nextUrl.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https",
-  });
-  return ok;
+  return setSession(req, redirect("/welcome"), session);
 }

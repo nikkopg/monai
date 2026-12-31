@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 
+import { postBackend } from "../../auth/relay";
 import AuthCard from "../../components/AuthCard";
 import AuthForm from "../../components/AuthForm";
 import { cookieShaped, SESSION_COOKIE } from "../../lib/session";
@@ -15,21 +16,10 @@ type State = "ok" | "used" | "expired" | "invalid" | "down";
 // Looks the invite up without spending it; the token travels in a POST body, never a query string.
 async function check(token: string): Promise<State> {
   if (!cookieShaped(token)) return "invalid";
-  try {
-    const res = await fetch(`${process.env.MONAI_API || "http://127.0.0.1:8001"}/auth/invite/check`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", MONAI_API_KEY: process.env.MONAI_API_KEY ?? "" },
-      body: JSON.stringify({ token }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(10000),
-    });
-    const body = (await res.json().catch(() => null)) as { state?: unknown } | null;
-    if (res.status !== 200) return "down";
-    const s = body?.state;
-    return s === "ok" || s === "used" || s === "expired" || s === "invalid" ? s : "down";
-  } catch {
-    return "down";
-  }
+  const res = await postBackend("/auth/invite/check", { token }, 10000);
+  if (res?.status !== 200) return "down";
+  const s = res.body?.state;
+  return s === "ok" || s === "used" || s === "expired" || s === "invalid" ? s : "down";
 }
 
 const DEAD = {

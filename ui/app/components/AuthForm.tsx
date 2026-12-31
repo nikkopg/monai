@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { PASSWORD_ERRORS, passwordProblem, type PasswordProblem } from "../lib/password";
 import { btn, input, label, notice, tokens } from "../styles";
 
@@ -159,9 +159,16 @@ function LoginForm({ next, u, error, notice: note }: LoginProps) {
   );
 }
 
-function ResetForm({ token, username, error }: ResetProps) {
+const help = { ...errText, color: t.muted3, marginTop: 4 };
+const bad = (on: boolean, errId: string, base?: string) =>
+  on
+    ? { "aria-invalid": true, "aria-describedby": [base, errId].filter(Boolean).join(" "), style: { ...field, borderColor: t.terracotta } }
+    : { "aria-describedby": base, style: field };
+
+// Checks the two passwords before the form posts and focuses the one to fix; the routes check again.
+function usePasswordForm(initial: InviteError | null) {
   const [pending, setPending] = usePending();
-  const [problem, setProblem] = useState<PasswordProblem | null>(error === "down" ? null : error);
+  const [problem, setProblem] = useState(initial);
   const newRef = useRef<HTMLInputElement>(null);
   const confirmRef = useRef<HTMLInputElement>(null);
 
@@ -174,12 +181,55 @@ function ResetForm({ token, username, error }: ResetProps) {
     (p === "mismatch" ? confirmRef : newRef).current?.focus();
   };
 
+  return { pending, problem, newRef, confirmRef, onSubmit };
+}
+
+type PasswordFieldsProps = {
+  id: "reset" | "invite";
+  labels: [password: string, confirm: string];
+  problem: InviteError | null;
+  focusNew: boolean;
+  newRef: RefObject<HTMLInputElement>;
+  confirmRef: RefObject<HTMLInputElement>;
+};
+
+function PasswordFields({ id, labels, problem, focusNew, newRef, confirmRef }: PasswordFieldsProps) {
   const onNew = problem === "short" || problem === "long";
   const onConfirm = problem === "mismatch";
-  const bad = (on: boolean, errId: string, base?: string) =>
-    on
-      ? { "aria-invalid": true, "aria-describedby": [base, errId].filter(Boolean).join(" "), style: { ...field, borderColor: t.terracotta } }
-      : { "aria-describedby": base, style: field };
+  return (
+    <>
+      <div>
+        <label htmlFor={`${id}-new`} style={fieldLabel}>
+          {labels[0]}
+        </label>
+        <input id={`${id}-new`} ref={newRef} name="password" type="password" autoComplete="new-password" autoFocus={focusNew} className="auth-input" {...bad(onNew, `${id}-new-err`, `${id}-new-help`)} />
+        <div id={`${id}-new-help`} style={help}>
+          At least 10 characters. Any characters are fine.
+        </div>
+        {onNew && (
+          <div id={`${id}-new-err`} role="alert" style={{ ...errText, marginTop: 4 }}>
+            {PASSWORD_ERRORS[problem]}
+          </div>
+        )}
+      </div>
+      <div>
+        <label htmlFor={`${id}-confirm`} style={fieldLabel}>
+          {labels[1]}
+        </label>
+        <input id={`${id}-confirm`} ref={confirmRef} name="confirm" type="password" autoComplete="new-password" autoFocus={onConfirm} className="auth-input" {...bad(onConfirm, `${id}-confirm-err`)} />
+        {onConfirm && (
+          <div id={`${id}-confirm-err`} role="alert" style={{ ...errText, marginTop: 4 }}>
+            {PASSWORD_ERRORS.mismatch}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function ResetForm({ token, username, error }: ResetProps) {
+  // "down" is shown from the prop, so it stays up after a failed check here.
+  const { pending, problem, newRef, confirmRef, onSubmit } = usePasswordForm(error === "down" ? null : error);
 
   return (
     <div className="auth-inner" style={shell}>
@@ -196,31 +246,7 @@ function ResetForm({ token, username, error }: ResetProps) {
           </label>
           <input id="reset-username" name="username" type="text" autoComplete="username" readOnly value={username} className="auth-input" style={{ ...field, color: t.muted3 }} />
         </div>
-        <div>
-          <label htmlFor="reset-new" style={fieldLabel}>
-            New password
-          </label>
-          <input id="reset-new" ref={newRef} name="password" type="password" autoComplete="new-password" autoFocus={!onConfirm} className="auth-input" {...bad(onNew, "reset-new-err", "reset-new-help")} />
-          <div id="reset-new-help" style={{ ...errText, color: t.muted3, marginTop: 4 }}>
-            At least 10 characters. Any characters are fine.
-          </div>
-          {onNew && (
-            <div id="reset-new-err" role="alert" style={{ ...errText, marginTop: 4 }}>
-              {problem && PASSWORD_ERRORS[problem]}
-            </div>
-          )}
-        </div>
-        <div>
-          <label htmlFor="reset-confirm" style={fieldLabel}>
-            Confirm new password
-          </label>
-          <input id="reset-confirm" ref={confirmRef} name="confirm" type="password" autoComplete="new-password" autoFocus={onConfirm} className="auth-input" {...bad(onConfirm, "reset-confirm-err")} />
-          {onConfirm && (
-            <div id="reset-confirm-err" role="alert" style={{ ...errText, marginTop: 4 }}>
-              {PASSWORD_ERRORS.mismatch}
-            </div>
-          )}
-        </div>
+        <PasswordFields id="reset" labels={["New password", "Confirm new password"]} problem={problem} focusNew={problem !== "mismatch"} newRef={newRef} confirmRef={confirmRef} />
         <button type="submit" className="login-submit tap44" aria-disabled={pending || undefined} style={submitStyle(pending)}>
           {pending ? "Saving…" : "Set password"}
         </button>
@@ -230,38 +256,21 @@ function ResetForm({ token, username, error }: ResetProps) {
 }
 
 function InviteForm({ token, error, username, displayName }: InviteProps) {
-  const [pending, setPending] = usePending();
-  const [problem, setProblem] = useState<InviteError | null>(error in INVITE_ERRORS ? (error as InviteError) : null);
-  const newRef = useRef<HTMLInputElement>(null);
-  const confirmRef = useRef<HTMLInputElement>(null);
-
-  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
-    if (pending) return e.preventDefault();
-    const p = passwordProblem(newRef.current?.value ?? "", confirmRef.current?.value ?? "");
-    setProblem(p);
-    if (!p) return setPending(true);
-    e.preventDefault();
-    (p === "mismatch" ? confirmRef : newRef).current?.focus();
-  };
+  const { pending, problem, newRef, confirmRef, onSubmit } = usePasswordForm(error in INVITE_ERRORS ? (error as InviteError) : null);
 
   // Which field the current problem belongs to; the first invalid field takes focus.
-  const at = (f: "user" | "display" | "new" | "confirm") =>
+  const at = (f: "user" | "display") =>
     problem !== null &&
     problem !== "down" &&
     ({ taken: "user", name: "user", display: "display", short: "new", long: "new", mismatch: "confirm" } as const)[problem] === f;
   const focusOn = problem === "mismatch" ? "confirm" : problem === "display" ? "display" : problem === "short" || problem === "long" ? "new" : "user";
 
-  const bad = (f: "user" | "display" | "new" | "confirm", errId: string, base?: string) =>
-    at(f)
-      ? { "aria-invalid": true, "aria-describedby": [base, errId].filter(Boolean).join(" "), style: { ...field, borderColor: t.terracotta } }
-      : { "aria-describedby": base, style: field };
-  const err = (f: "user" | "display" | "new" | "confirm", id: string) =>
+  const err = (f: "user" | "display", id: string) =>
     at(f) && (
       <div id={id} role="alert" style={{ ...errText, marginTop: 4 }}>
         {INVITE_ERRORS[problem as keyof typeof INVITE_ERRORS]}
       </div>
     );
-  const help = { ...errText, color: t.muted3, marginTop: 4 };
 
   return (
     <div className="auth-inner" style={shell}>
@@ -287,7 +296,7 @@ function InviteForm({ token, error, username, displayName }: InviteProps) {
             defaultValue={username}
             autoFocus={focusOn === "user"}
             className="auth-input"
-            {...bad("user", "invite-username-err", "invite-username-help")}
+            {...bad(at("user"), "invite-username-err", "invite-username-help")}
           />
           <div id="invite-username-help" style={help}>
             3 to 32 letters, numbers, dots, dashes or underscores. Capital letters don&apos;t matter.
@@ -306,48 +315,14 @@ function InviteForm({ token, error, username, displayName }: InviteProps) {
             defaultValue={displayName}
             autoFocus={focusOn === "display"}
             className="auth-input"
-            {...bad("display", "invite-display-err", "invite-display-help")}
+            {...bad(at("display"), "invite-display-err", "invite-display-help")}
           />
           <div id="invite-display-help" style={help}>
             Optional. If you leave it empty, your username is used.
           </div>
           {err("display", "invite-display-err")}
         </div>
-        <div>
-          <label htmlFor="invite-new" style={fieldLabel}>
-            Password
-          </label>
-          <input
-            id="invite-new"
-            ref={newRef}
-            name="password"
-            type="password"
-            autoComplete="new-password"
-            autoFocus={focusOn === "new"}
-            className="auth-input"
-            {...bad("new", "invite-new-err", "invite-new-help")}
-          />
-          <div id="invite-new-help" style={help}>
-            At least 10 characters. Any characters are fine.
-          </div>
-          {err("new", "invite-new-err")}
-        </div>
-        <div>
-          <label htmlFor="invite-confirm" style={fieldLabel}>
-            Confirm password
-          </label>
-          <input
-            id="invite-confirm"
-            ref={confirmRef}
-            name="confirm"
-            type="password"
-            autoComplete="new-password"
-            autoFocus={focusOn === "confirm"}
-            className="auth-input"
-            {...bad("confirm", "invite-confirm-err")}
-          />
-          {err("confirm", "invite-confirm-err")}
-        </div>
+        <PasswordFields id="invite" labels={["Password", "Confirm password"]} problem={problem} focusNew={focusOn === "new"} newRef={newRef} confirmRef={confirmRef} />
         <button type="submit" className="login-submit tap44" aria-disabled={pending || undefined} style={submitStyle(pending)}>
           {pending ? "Creating…" : "Create account"}
         </button>

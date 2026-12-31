@@ -1,3 +1,4 @@
+import { postBackend } from "../../auth/relay";
 import AuthCard from "../../components/AuthCard";
 import AuthForm, { type ResetError } from "../../components/AuthForm";
 import { cookieShaped } from "../../lib/session";
@@ -15,22 +16,12 @@ const ERRORS: readonly ResetError[] = ["short", "long", "mismatch", "down"];
 // Looks the link up without spending it; the token travels in a POST body, never a query string.
 async function check(token: string): Promise<Check> {
   if (!cookieShaped(token)) return { state: "invalid" };
-  try {
-    const res = await fetch(`${process.env.MONAI_API || "http://127.0.0.1:8001"}/auth/reset/check`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", MONAI_API_KEY: process.env.MONAI_API_KEY ?? "" },
-      body: JSON.stringify({ token }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(10000),
-    });
-    const body = (await res.json().catch(() => null)) as { state?: unknown; username?: unknown } | null;
-    if (res.status !== 200) return { state: "down" };
-    if (body?.state === "ok" && typeof body.username === "string") return { state: "ok", username: body.username };
-    if (body?.state === "used") return { state: "used" };
-    return body?.state === "invalid" ? { state: "invalid" } : { state: "down" };
-  } catch {
-    return { state: "down" };
-  }
+  const res = await postBackend("/auth/reset/check", { token }, 10000);
+  if (res?.status !== 200) return { state: "down" };
+  const { body } = res;
+  if (body?.state === "ok" && typeof body.username === "string") return { state: "ok", username: body.username };
+  if (body?.state === "used") return { state: "used" };
+  return body?.state === "invalid" ? { state: "invalid" } : { state: "down" };
 }
 
 const DEAD = {
