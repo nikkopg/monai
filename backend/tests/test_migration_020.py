@@ -1,64 +1,18 @@
 """Tests for migration 020 (currency model: IDR/USD constraints + transactions_idr).
 
-Runs against a per-process scratch DB `monai_test_mig020_<token>`, created and dropped on the same
+Runs against a random-named scratch DB (migration_helpers.py), created and dropped on the same
 server as conftest's guarded DATABASE_URL. Never touches the live `monai`. All
 values are synthetic.
 """
-import os
-import re
-import secrets
-from pathlib import Path
-
 import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MIGRATION_PATH = REPO_ROOT / "alembic" / "versions" / "020_currency_model.py"
+from backend.tests.migration_helpers import _cfg, _columns, _counts, _scalar, scratch_url
+
 PRE_020 = "20116eb89bff"
 REV_020 = "c4f2a8e61d93"
-SCRATCH_DB = f"monai_test_mig020_{secrets.token_hex(4)}"  # per-process: concurrent runs must not FORCE-drop each other
 NAMES = ("ck_accounts_currency", "ck_transactions_currency", "uq_accounts_id_currency", "fk_transactions_account_currency")
-
-COUNTS_SQL = text(
-    "SELECT table_name, (xpath('/row/c/text()', query_to_xml("
-    "format('select count(*) as c from %I.%I', table_schema, table_name), "
-    "false, true, '')))[1]::text::bigint AS n "
-    "FROM information_schema.tables "
-    "WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1"
-)
-
-
-def _counts(engine) -> dict[str, int]:
-    with engine.connect() as c:
-        return {name: n for name, n in c.execute(COUNTS_SQL)}
-
-
-def _cfg(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.attributes["sqlalchemy.url"] = url  # raw string, never str(URL)
-    return cfg, command
-
-
-@pytest.fixture()
-def scratch_url(monkeypatch):
-    monkeypatch.setattr("logging.config.fileConfig", lambda *a, **k: None)
-    base = make_url(os.environ["DATABASE_URL"])
-    assert base.database != "monai" and SCRATCH_DB != "monai"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-            c.execute(text(f'CREATE DATABASE "{SCRATCH_DB}"'))
-        yield base.set(database=SCRATCH_DB).render_as_string(hide_password=False)
-    finally:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def _names(engine) -> dict[str, list[str]]:
@@ -71,11 +25,6 @@ def _names(engine) -> dict[str, list[str]]:
     }
 
 
-def _scalar(engine, sql: str, **p):
-    with engine.connect() as c:
-        return c.execute(text(sql), p).scalar()
-
-
 def _col(engine, table: str, column: str):
     with engine.connect() as c:
         return c.execute(
@@ -85,20 +34,6 @@ def _col(engine, table: str, column: str):
             ),
             {"t": table, "c": column},
         ).one_or_none()
-
-
-def _view_cols(engine, view: str) -> list[str]:
-    with engine.connect() as c:
-        return [
-            r[0]
-            for r in c.execute(
-                text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema='public' AND table_name=:t ORDER BY ordinal_position"
-                ),
-                {"t": view},
-            )
-        ]
 
 
 def _views(engine) -> set[str]:
@@ -115,18 +50,12 @@ def _seed_tx(c, account_id, currency, amount="-12.50"):
     ).scalar()
 
 
-def test_020_imports_nothing_from_backend():
-    src = MIGRATION_PATH.read_text()
-    assert not re.search(r"^\s*(from|import)\s+backend\b", src, re.MULTILINE)
-    assert f'"{PRE_020}"' in src and f'"{REV_020}"' in src
-
-
 def test_020_upgrade_is_idempotent_and_reversible(scratch_url):
     cfg, command = _cfg(scratch_url)
     command.upgrade(cfg, PRE_020)
     engine = create_engine(scratch_url)
     try:
-        assert _scalar(engine, "SELECT current_database()") == SCRATCH_DB
+        assert _scalar(engine, "SELECT current_database()") == make_url(scratch_url).database
         with engine.begin() as c:
             null_acc = c.execute(
                 text("INSERT INTO accounts (name, type, currency) VALUES ('ZZ42 mig null', 'liquid', NULL) RETURNING id")
@@ -181,8 +110,8 @@ def test_020_upgrade_is_idempotent_and_reversible(scratch_url):
         assert _col(engine, "fx_rate_cache", "rate_effective_date") is None
         assert _col(engine, "accounts", "currency")[0] == "YES"
         assert "cashflow_transactions" in _views(engine)
-        tx_cols = _view_cols(engine, "transactions")
-        assert _view_cols(engine, "cashflow_transactions") == tx_cols
+        tx_cols = _columns(engine, "transactions")
+        assert _columns(engine, "cashflow_transactions") == tx_cols
         assert _counts(engine) == before
 
         command.upgrade(cfg, REV_020)

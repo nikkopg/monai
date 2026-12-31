@@ -1,28 +1,25 @@
 """Migrations 021 to 023 keep every existing value and add only what they say.
 
-Runs only against per-process scratch databases `monai_test_closezero_<token>`, created and
+Runs only against random-named scratch databases (migration_helpers.py), created and
 dropped on the same server as conftest's guarded DATABASE_URL. Never touches `monai` or
 `monai_test`. All values are synthetic. test_convert_platform_to_usd.py uses the scratch helpers.
 """
 import ast
 import json
-import os
-import secrets
+from contextlib import contextmanager
 from datetime import date
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine.url import make_url
 from sqlalchemy.orm import sessionmaker
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from backend.tests.migration_helpers import REPO_ROOT, _cfg, scratch_database
+
 REV_020 = "c4f2a8e61d93"
 REV_021 = "e3b7a91c5d42"
 REV_022 = "b8d4e2f09a17"
 FLOOR = date(2026, 2, 7)
-SCRATCH_PREFIX = "monai_test_closezero"
-TOKEN = secrets.token_hex(4)  # per-process: concurrent runs must not FORCE-drop each other
 WIPE = (
     "TRUNCATE closed_positions, portfolio_events, holdings, portfolio_value_history, "
     "fx_rate_cache, audit_log, transactions, accounts, platforms RESTART IDENTITY CASCADE"
@@ -30,50 +27,17 @@ WIPE = (
 TABLES_SQL = text("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")
 
 
-def _cfg(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.attributes["sqlalchemy.url"] = url  # raw string, never str(URL)
-    return cfg, command
-
-
-class _Scratch:
-    """Create `<prefix>_<token>_<tag>` at a revision; drop it on exit."""
-
-    def __init__(self, tag: str, revision: str):
-        self.name = f"{SCRATCH_PREFIX}_{TOKEN}_{tag}"
-        self.revision = revision
-        base = make_url(os.environ["DATABASE_URL"])
-        assert base.database != "monai" and self.name != "monai"
-        self.base = base
-        self.admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-        self.url = base.set(database=self.name).render_as_string(hide_password=False)
-
-    def __enter__(self):
-        self._drop()
-        with self.admin.connect() as c:
-            c.execute(text(f'CREATE DATABASE "{self.name}"'))
-        mp = pytest.MonkeyPatch()
-        mp.setattr("logging.config.fileConfig", lambda *a, **k: None)
+@contextmanager
+def _Scratch(tag: str, revision: str):
+    """A scratch database migrated to `revision`, with `.name`, `.url` and `.engine`."""
+    with scratch_database(tag) as url:
+        cfg, command = _cfg(url)
+        command.upgrade(cfg, revision)
+        engine = create_engine(url)
         try:
-            cfg, command = _cfg(self.url)
-            command.upgrade(cfg, self.revision)
+            yield SimpleNamespace(name=engine.url.database, url=url, engine=engine)
         finally:
-            mp.undo()
-        self.engine = create_engine(self.url)
-        return self
-
-    def __exit__(self, *exc):
-        self.engine.dispose()
-        self._drop()
-        self.admin.dispose()
-
-    def _drop(self):
-        with self.admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)'))
+            engine.dispose()
 
 
 def _own(c) -> tuple[str, str]:
@@ -189,13 +153,8 @@ def test_boot_ignores_zero_rows():
         with s.engine.connect() as c:
             assert c.execute(text("SELECT to_regclass('closed_positions')")).scalar() is None
         before = _dump(s.engine)
-        mp = pytest.MonkeyPatch()
-        mp.setattr("logging.config.fileConfig", lambda *a, **k: None)
-        try:
-            cfg, command = _cfg(s.url)
-            command.upgrade(cfg, REV_021)  # no flag, no environment variable
-        finally:
-            mp.undo()
+        cfg, command = _cfg(s.url)
+        command.upgrade(cfg, REV_021)  # no flag, no environment variable
         after = _dump(s.engine)
         assert after.pop("closed_positions") == []
         before.pop("alembic_version"), after.pop("alembic_version")
@@ -227,13 +186,8 @@ def test_022_keeps_every_value():
         before = _dump(s.engine)
         with s.engine.connect() as c:
             prices = {r[0]: r[1] for r in c.execute(text("SELECT id, price FROM portfolio_events"))}
-        mp = pytest.MonkeyPatch()
-        mp.setattr("logging.config.fileConfig", lambda *a, **k: None)
-        try:
-            cfg, command = _cfg(s.url)
-            command.upgrade(cfg, REV_022)
-        finally:
-            mp.undo()
+        cfg, command = _cfg(s.url)
+        command.upgrade(cfg, REV_022)
         after = _dump(s.engine)
         with s.engine.connect() as c:
             new_prices = {r[0]: r[1] for r in c.execute(text("SELECT id, price FROM portfolio_events"))}
@@ -264,14 +218,9 @@ def test_023_keeps_every_value():
     with _Scratch("r023", REV_022) as s:
         _seed(s.engine)
         before = _dump(s.engine)
-        mp = pytest.MonkeyPatch()
-        mp.setattr("logging.config.fileConfig", lambda *a, **k: None)
-        try:
-            cfg, command = _cfg(s.url)
-            # 023 only: later migrations may seed rows (024 adds a category).
-            command.upgrade(cfg, "d7e2c5a81f04")
-        finally:
-            mp.undo()
+        cfg, command = _cfg(s.url)
+        # 023 only: later migrations may seed rows (024 adds a category).
+        command.upgrade(cfg, "d7e2c5a81f04")
         after = _dump(s.engine)
         assert before["portfolio_events"]
         for t in before:
