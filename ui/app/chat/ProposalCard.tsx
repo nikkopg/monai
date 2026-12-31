@@ -125,7 +125,6 @@ export default function ProposalCard({
   proposal,
   onApplied,
   onRejected,
-  liveStatus,
   inCancelledMessage,
   locked,
   externalError,
@@ -135,7 +134,6 @@ export default function ProposalCard({
   proposal: Proposal;
   onApplied: () => void;
   onRejected: () => void;
-  liveStatus?: LiveStatus;
   inCancelledMessage?: boolean;
   /** Plan bar is running Approve all: disable both buttons. */
   locked?: boolean;
@@ -192,7 +190,7 @@ export default function ProposalCard({
       : null;
 
   // Decision table, first match wins (36-UI-SPEC section 7).
-  const live = liveStatus ?? proposal.liveStatus;
+  const live = proposal.liveStatus;
   const stopCopy = !!proposal.rejectedByStop || !!inCancelledMessage;
   type View = "missing" | "applied" | "rejected" | "expired" | "pending";
   const view: View =

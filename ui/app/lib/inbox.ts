@@ -560,8 +560,6 @@ export function rowProvenance(row: ProposalRow): { chip: string; line: string }[
 export const isUploadRowFlagged = (row: ProposalRow): boolean =>
   (row.duplicates?.length ?? 0) > 0 || rowProvenance(row).length > 0;
 
-export const uploadFlaggedCount = (rows: ProposalRow[]): number => rows.filter(isUploadRowFlagged).length;
-
 /** The source line sits beside a flagged value only; unflagged rows stay dense. */
 export function sourceLine(row: ProposalRow): string | null {
   const raw = row.after?.raw_line;

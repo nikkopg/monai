@@ -8,7 +8,7 @@
 //   3. paused while document.visibilityState is "hidden" (in-flight request
 //      aborted); fetches immediately on return to visible
 //   4. 8 s per-request timeout, counted as a failure
-//   5. failures back off intervalMs*2^n up to maxIntervalMs (10 -> 20 -> 40 ->
+//   5. failures back off intervalMs*2^n up to MAX_INTERVAL_MS (10 -> 20 -> 40 ->
 //      60 s); offline after 2 consecutive failures or a window "offline"
 //      event; window "online" retries at once; success resets everything
 //   6. data already on screen is never cleared by a failed poll (the hook only
@@ -18,6 +18,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+const TIMEOUT_MS = 8_000;
+const MAX_INTERVAL_MS = 60_000;
+
 export type VisiblePollOptions<T> = {
   url: string;
   intervalMs: number;
@@ -26,8 +29,6 @@ export type VisiblePollOptions<T> = {
   /** startedAt is performance.now() when the request was sent. */
   onData: (data: T, dateHeader: string | null, startedAt: number) => void;
   headers?: Record<string, string>;
-  timeoutMs?: number;
-  maxIntervalMs?: number;
 };
 
 export function useVisiblePoll<T>(opts: VisiblePollOptions<T>): {
@@ -64,11 +65,10 @@ export function useVisiblePoll<T>(opts: VisiblePollOptions<T>): {
     const schedule = () => {
       clearTimer();
       if (!mounted || isHidden()) return;
-      const { maxIntervalMs = 60_000 } = optsRef.current;
       const delay =
         failureCount === 0
           ? intervalMs
-          : Math.min(intervalMs * 2 ** failureCount, maxIntervalMs);
+          : Math.min(intervalMs * 2 ** failureCount, MAX_INTERVAL_MS);
       timer = setTimeout(run, delay);
     };
 
@@ -76,7 +76,6 @@ export function useVisiblePoll<T>(opts: VisiblePollOptions<T>): {
       if (!mounted || inFlight || isHidden()) return;
       clearTimer();
       inFlight = true;
-      const { timeoutMs = 8_000 } = optsRef.current;
       const ctrl = new AbortController();
       controller = ctrl;
       const startedAt = performance.now();
@@ -84,7 +83,7 @@ export function useVisiblePoll<T>(opts: VisiblePollOptions<T>): {
       const timeout = setTimeout(() => {
         timedOut = true;
         ctrl.abort();
-      }, timeoutMs);
+      }, TIMEOUT_MS);
 
       let ok = false;
       try {

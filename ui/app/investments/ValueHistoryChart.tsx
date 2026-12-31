@@ -17,7 +17,7 @@ import { useHideAmounts } from "../components/HideAmounts";
 // ---------------------------------------------------------------------------
 // Portfolio value / P&L history (VZ-02, INVX-01), drawn inside the dark
 // "Portfolio value" hero on /investments. Same look as the Cashflow net worth
-// hero (NetWorthTrendChart `hero`): `header` (label + total) sits left of the
+// hero (NetWorthTrendChart): `header` (label + total) sits left of the
 // range and Value/P&L Pills, on-ink line and tick colours, no CartesianGrid /
 // YAxis, borderless X-axis, monotone line at strokeWidth 2.4. The hero card
 // chrome comes from page.tsx; this root is a plain flex column.

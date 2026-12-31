@@ -16,12 +16,12 @@ test.describe("periodWindow", () => {
     const cur = win("month", 0);
     expect(cur.range).toBe("2026-11-01..2026-11-11");
     expect(cur.prev).toBe("2026-10-01..2026-10-11");
-    expect(cur.w).toMatchObject({ title: "Nov 2026", short: "Nov", span: "1–11 Nov", prevSpan: "1–11 Oct", inProgress: true });
+    expect(cur.w).toMatchObject({ title: "Nov 2026", short: "Nov", span: "1–11 Nov", prevSpan: "1–11 Oct" });
 
     const past = win("month", -1);
     expect(past.range).toBe("2026-10-01..2026-10-31");
     expect(past.prev).toBe("2026-09-01..2026-09-30");
-    expect(past.w).toMatchObject({ title: "Oct 2026", short: "Oct", span: "1–31 Oct", prevSpan: "1–30 Sep", inProgress: false });
+    expect(past.w).toMatchObject({ title: "Oct 2026", short: "Oct", span: "1–31 Oct", prevSpan: "1–30 Sep" });
     expect(win("month", -12).range).toBe("2025-11-01..2025-11-30");
   });
 

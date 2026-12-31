@@ -2,10 +2,10 @@ import { test, expect, type Page } from "@playwright/test";
 import {
   assumptionLines,
   invariantBadge,
+  isUploadRowFlagged,
   rowProvenance,
   sourceLabel,
   sourceLine,
-  uploadFlaggedCount,
   uploadMeta,
   visibleRowIndices,
   type UploadMeta,
@@ -112,10 +112,10 @@ test.describe("upload helpers", () => {
     expect(sourceLine({ ...image[0], after: { ...image[0].after, raw_line: "" } })).toBeNull();
   });
 
-  test("uploadFlaggedCount matches the server's flagged_count", () => {
+  test("isUploadRowFlagged matches the server's flagged_count", () => {
     for (const v of ["pdf", "csv", "image"] as const) {
       const p = uploadProposal(v);
-      expect(uploadFlaggedCount(p.payload.rows)).toBe(p.payload.attachment?.flagged_count);
+      expect(p.payload.rows.filter(isUploadRowFlagged).length).toBe(p.payload.attachment?.flagged_count);
     }
   });
 

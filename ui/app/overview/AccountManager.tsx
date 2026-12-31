@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { card, input, btn, label, tokens } from "../styles";
+import { card, input, btn, tokens } from "../styles";
 import { sectionTitle } from "../investments/sectionStyles";
 import { extractDetail } from "../lib/api";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";

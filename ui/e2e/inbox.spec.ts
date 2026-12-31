@@ -151,8 +151,8 @@ test.describe("nav badge", () => {
     await expect(link(page, "Inbox, pending count unavailable")).toBeVisible();
   });
 
-  test("visible on the collapsed sidebar", async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem("monai.sidebarCollapsed", "true"));
+  test("visible on the collapsed sidebar", async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: "monai_sidebar", value: "1", url: baseURL! }]);
     await host(page, { counts: 3 });
     await expect(link(page, "Inbox, 3 pending")).toBeVisible();
     await expect(page.locator(".nav-badge")).toBeVisible();

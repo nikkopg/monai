@@ -82,6 +82,7 @@ export default function SettingsPage() {
   // Sharing (Phase 49): the other people on this monai, and who is signed in.
   const [people, setPeople] = useState<Person[]>([]);
   const [me, setMe] = useState("");
+  const [myName, setMyName] = useState<string | null>(null);
   // null until /api/auth/me answers; false on any failure. Hiding admin parts is cosmetic: the backend 403s (D-17).
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
   // Bumped when the People card changes something, so the Activity card refetches.
@@ -121,7 +122,10 @@ export default function SettingsPage() {
     const list = dir?.ok ? await dir.json().catch(() => []) : [];
     setPeople(Array.isArray(list) ? list : []);
     const meBody = who?.ok ? await who.json().catch(() => null) : null;
-    if (meBody) setMe(meBody.username ?? "");
+    if (meBody) {
+      setMe(meBody.username ?? "");
+      setMyName(meBody.display_name ?? meBody.username);
+    }
     setIsAdmin(meBody?.is_admin === true);
   }
 
@@ -311,7 +315,7 @@ export default function SettingsPage() {
                 ? "Manage the category hierarchy used across cashflow and chat."
                 : "Add the categories you need. The admin renames, merges and deletes them."}
             </div>
-            <CategoryManager onChanged={() => {}} isAdmin={isAdmin === true} />
+            <CategoryManager isAdmin={isAdmin === true} />
           </div>
 
           {/* Card: Accounts — balances, rename/delete, adjust balance (moved from
@@ -339,7 +343,7 @@ export default function SettingsPage() {
           {isAdmin === true && <ActivityCard refreshKey={peopleChanges} />}
 
           {/* Card: Password (Phase 46) */}
-          <PasswordCard />
+          <PasswordCard name={myName} />
 
           {/* SET-03: the honest limit of who can read what, for everyone; static, no role */}
           <div style={{ ...notice, marginBottom: "var(--stack, 18px)" }}>
@@ -434,8 +438,7 @@ type PwField = "current" | "new" | "confirm";
 
 // Change your own password (AUTH-06). The backend answers a wrong current password
 // with 422, never 401, so the AppShell session guard does not sign the person out.
-function PasswordCard() {
-  const [name, setName] = useState<string | null>(null);
+function PasswordCard({ name }: { name: string | null }) {
   const [values, setValues] = useState<Record<PwField, string>>({ current: "", new: "", confirm: "" });
   const [status, setStatus] = useState<"idle" | "saving" | "done">("idle");
   const [err, setErr] = useState<{ field: PwField | "form"; msg: string } | null>(null);
@@ -455,13 +458,6 @@ function PasswordCard() {
     setStatus("idle");
     requestAnimationFrame(() => toggleRef.current?.focus());
   }
-
-  useEffect(() => {
-    fetch("/api/auth/me", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((me) => me && setName(me.display_name ?? me.username))
-      .catch(() => {});
-  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

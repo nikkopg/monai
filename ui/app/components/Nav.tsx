@@ -13,7 +13,6 @@ import {
 } from "../lib/inbox";
 import { readSetup, type Setup } from "../lib/setup";
 
-const SIDEBAR_COLLAPSED_KEY = "monai.sidebarCollapsed";
 // The server layout reads this cookie so the first render already has the
 // saved width; a collapse that lands after hydration shifts the whole page (F003).
 export const SIDEBAR_COOKIE = "monai_sidebar";
@@ -470,29 +469,11 @@ export default function Nav({ initialCollapsed = false }: { initialCollapsed?: b
     return () => window.removeEventListener("monai:setup", onSetup);
   }, []);
 
-  // One-time move from localStorage: a browser that saved its choice before the
-  // cookie existed gets it applied once and copied into the cookie.
-  useEffect(() => {
-    if (document.cookie.split("; ").some((c) => c.startsWith(SIDEBAR_COOKIE + "="))) return;
-    try {
-      const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
-      setCollapsed(saved);
-      writeSidebarCookie(saved);
-    } catch {
-      // ignore (e.g. storage disabled)
-    }
-  }, []);
-
   function toggleCollapsed() {
     const next = !collapsed;
     setAnimate(true);
     setCollapsed(next);
     writeSidebarCookie(next);
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
-    } catch {
-      // ignore (e.g. storage disabled)
-    }
   }
 
   function isActive(href: string) {

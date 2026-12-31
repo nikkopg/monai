@@ -9,8 +9,7 @@ import { topCategories } from "../periodCard";
 // ---------------------------------------------------------------------------
 // "Where it went": the spending-by-category donut plus its legend (Phase 4
 // dashboard; 11-07 hierarchy rewire). Default view rolls up to top-level groups,
-// each slice colored by that category's own identity swatch (D-14) — no more
-// positional chartColors cycle. The ring and the legend rows both come from
+// each slice colored by that category's own identity swatch (D-14). The ring and the legend rows both come from
 // topCategories: the five largest plus a grey "Others", each with its share.
 // Clicking a slice that has subcategories drills into that group's breakdown
 // (same ring and legend, children inherit the parent swatch by default — a
@@ -23,7 +22,7 @@ import { topCategories } from "../periodCard";
 // ---------------------------------------------------------------------------
 
 type CategorySlice = { id: number; name: string; color: string | null; icon: string | null; total: number };
-type CategoryGroup = CategorySlice & { children: CategorySlice[] };
+export type CategoryGroup = CategorySlice & { children: CategorySlice[] };
 
 const RING = 88;
 

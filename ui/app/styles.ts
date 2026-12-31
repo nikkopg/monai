@@ -42,7 +42,6 @@ export const tokens = {
     border2: "#e2dccf",
     borderInner: "#f0ece3",
     // accent chips
-    chipGreenBg: "rgba(129,196,158,.16)",
     chipGreenText: "#9fdcb6",
     // transaction / icon tints
     tintWarm: "#f4ede0",
@@ -145,18 +144,6 @@ export const dangerBtn: React.CSSProperties = {
   background: tokens.color.terracotta,
 };
 
-// Fixed categorical palette for the spending-by-category donut and any other
-// categorical chart. Cycle via chartColors[i % chartColors.length] for >6
-// categories. From the mockup's donut colors.
-export const chartColors = [
-  tokens.color.green,
-  tokens.color.sage,
-  tokens.color.gold,
-  tokens.color.sageLight,
-  tokens.color.terracotta,
-  "#c8c1b5",
-];
-
 // Closed 13-swatch category color palette (D-14) — one per BudgetBakers
 // top-level group plus the 2 system categories (Transfer, Uncategorized).
 // Subcategories inherit their parent's swatch by default; any override
@@ -175,7 +162,7 @@ export const categoryPalette: { name: string; hex: string }[] = [
   { name: "Financial Expenses", hex: tokens.color.muted3 },
   { name: "Investments", hex: "#c9973f" },
   { name: "Income", hex: tokens.color.greenDark },
-  { name: "Others", hex: chartColors[5] },
+  { name: "Others", hex: "#c8c1b5" },
   // Swatches, not text: the old lighter greys, and saved categories store these exact hexes.
   { name: "Transfer", hex: "#a49c8c" },
   { name: "Uncategorized", hex: "#8b8474" },

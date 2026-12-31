@@ -203,7 +203,7 @@ export function useChatStream() {
     stoppedRef.current = false;
   }
 
-  return { busyRef, runIdRef, stoppedRef, send, attach, stop, detach };
+  return { busyRef, runIdRef, send, attach, stop, detach };
 }
 
 // ---- Answer lane (D-03, D-24) ------------------------------------------------
@@ -371,15 +371,12 @@ export function createTokenBuffer(
   };
 }
 
-export function useTokenBuffer(
-  onFlush: (text: string, iteration: number) => void,
-  delayMs = 50
-) {
+export function useTokenBuffer(onFlush: (text: string, iteration: number) => void) {
   const flushRef = useRef(onFlush);
   flushRef.current = onFlush; // never call a stale closure
   const bufRef = useRef<ReturnType<typeof createTokenBuffer> | null>(null);
   if (bufRef.current === null) {
-    bufRef.current = createTokenBuffer((t, i) => flushRef.current(t, i), delayMs);
+    bufRef.current = createTokenBuffer((t, i) => flushRef.current(t, i));
   }
   useEffect(() => () => bufRef.current?.cancel(), []);
   return bufRef.current;

@@ -132,7 +132,7 @@ export default function ExtApprovalCard({
 
   const wasPending = useRef(pending);
   useEffect(() => {
-    if (wasPending.current && !pending) onAnnounce(cardStatus(state, eff) || announce.terminal(eff));
+    if (wasPending.current && !pending) onAnnounce(cardStatus(state, eff));
     wasPending.current = pending;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending]);

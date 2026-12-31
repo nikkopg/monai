@@ -43,7 +43,6 @@ type CategoryNode = {
 };
 
 type Props = {
-  onChanged: () => void;
   // Edit, Merge and Delete are admin-only (D-19); the backend refuses them for anyone else.
   isAdmin: boolean;
 };
@@ -121,7 +120,7 @@ const badgeStyle: React.CSSProperties = {
   marginLeft: 8,
 };
 
-export default function CategoryManager({ onChanged, isAdmin }: Props) {
+export default function CategoryManager({ isAdmin }: Props) {
   const [tree, setTree] = useState<CategoryNode[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
@@ -193,7 +192,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setEditFlow({ mode: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't add category: ${await extractDetail(r)}. Nothing was changed.`);
       }
@@ -217,7 +215,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setEditFlow({ mode: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't edit category: ${await extractDetail(r)}. Nothing was changed.`);
       }
@@ -233,7 +230,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setDeleteFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
         return;
       }
       if (r.status === 422) {
@@ -285,7 +281,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setDeleteFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't delete category: ${await extractDetail(r)}. Nothing was changed.`);
         setDeleteFlow({ stage: "idle" });
@@ -320,7 +315,6 @@ export default function CategoryManager({ onChanged, isAdmin }: Props) {
       if (r.ok) {
         setMergeFlow({ stage: "idle" });
         await loadCategories();
-        onChanged();
       } else {
         setError(`Couldn't merge category: ${await extractDetail(r)}. Nothing was changed.`);
         setMergeFlow({ stage: "idle" });
