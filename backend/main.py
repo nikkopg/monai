@@ -152,6 +152,7 @@ from backend.tools import (
     account_balances,
     net_worth,
     resolve_period,
+    _category_tree,
     _descendant_ids,
     _find_category_node,
     _flow_totals,
@@ -1208,52 +1209,32 @@ def list_transactions(
     return out
 
 
-def _category_rollup(db: Session, rows: list, children: dict) -> list[dict]:
+def _category_rollup(rows: list, children: dict) -> list[dict]:
     """Join id/color/icon onto spending_by_category's name-keyed rows+children
     (11-04) to build the CategoryRollup shape (CAT-04). Root names are unique
     (top_name is always a root, per _ROLLUP_FROM's COALESCE), so descendants
-    are collected per-root to avoid cross-root name collisions; color falls
-    back to the nearest ancestor's when NULL (D-14), same rule as GET /categories.
+    are collected per-root to avoid cross-root name collisions. _category_tree
+    already gives each node its nearest ancestor's color when its own is NULL.
     """
-    cats = db.execute(
-        text("SELECT id, name, parent_id, color, icon FROM categories")
-    ).fetchall()
-    by_id = {r[0]: {"id": r[0], "name": r[1], "parent_id": r[2], "color": r[3], "icon": r[4]} for r in cats}
-    children_of: dict[int | None, list[dict]] = {}
-    for node in by_id.values():
-        children_of.setdefault(node["parent_id"], []).append(node)
-    roots_by_name = {n["name"]: n for n in by_id.values() if n["parent_id"] is None}
+    def _descendants(node: dict) -> dict[str, dict]:
+        found: dict[str, dict] = {}
+        for child in node["children"]:
+            found[child["name"]] = child
+            found.update(_descendants(child))
+        return found
 
-    def _effective_color(node: dict) -> str | None:
-        if node["color"] is not None or node["parent_id"] is None:
-            return node["color"]
-        return _effective_color(by_id[node["parent_id"]])
+    def _row(node: dict, total: float) -> dict:
+        return {"id": node["id"], "name": node["name"], "color": node["color"], "icon": node["icon"], "total": total}
 
-    def _descendants(node_id: int, acc: dict[str, dict]) -> None:
-        for child in children_of.get(node_id, []):
-            acc[child["name"]] = child
-            _descendants(child["id"], acc)
-
+    roots = {n["name"]: n for n in _category_tree()}
     result = []
     for top_name, total in rows:
-        root = roots_by_name.get(top_name)
+        root = roots.get(top_name)
         if root is None:
             continue
-        descendants: dict[str, dict] = {}
-        _descendants(root["id"], descendants)
-        kids = []
-        for sub_name, sub_total in children.get(top_name, []):
-            node = descendants.get(sub_name)
-            if node is None:
-                continue
-            kids.append({
-                "id": node["id"], "name": node["name"],
-                "color": _effective_color(node), "icon": node["icon"], "total": sub_total,
-            })
-        result.append({
-            "id": root["id"], "name": root["name"], "color": root["color"],
-            "icon": root["icon"], "total": total, "children": kids,
-        })
+        below = _descendants(root)
+        kids = [_row(below[name], sub) for name, sub in children.get(top_name, []) if name in below]
+        result.append({**_row(root, total), "children": kids})
     return result
 
 
@@ -1262,7 +1243,6 @@ def cashflow_summary(
     period: str = "this_month",
     start_date: str | None = None,
     end_date: str | None = None,
-    db: Session = Depends(get_session),
 ):
     """Single aggregate dashboard payload (D-08, CASH-01/02/03).
 
@@ -1282,7 +1262,7 @@ def cashflow_summary(
     t = _flow_totals(s, e)
     totals = {"income": float(t["income"]), "expense": float(t["expense"]), "net": float(t["net"])}
     by_cat_result = _spending_by_category(s, e, 10)
-    by_category = _category_rollup(db, by_cat_result["rows"], by_cat_result["children"])
+    by_category = _category_rollup(by_cat_result["rows"], by_cat_result["children"])
     accounts = account_balances(s, e)["rows"]
     trend = _monthly_trend(6)["rows"]
     return CashflowSummary(
