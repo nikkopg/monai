@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-import { tokens, card, input, btn, btnDark, btnGhost, dangerBtn } from "../styles";
+import { tokens, card, input, btn, btnDark, btnGhost, dangerBtn, pageTitle } from "../styles";
 import TransactionModal, {
   type Tx as ModalTx,
   type AccountOption,
@@ -815,19 +815,7 @@ function RecordsInner() {
           marginBottom: 30,
         }}
       >
-        <div>
-          <h1
-            style={{
-              fontFamily: tokens.font.serif,
-              fontWeight: 400,
-              fontSize: "var(--fs-title, 40px)",
-              margin: 0,
-              letterSpacing: "-.5px",
-            }}
-          >
-            Records
-          </h1>
-        </div>
+        <h1 style={pageTitle}>Records</h1>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {!selectMode && (
             <button type="button" className="tap44" style={btnGhost} onClick={() => setSelectMode(true)}>
