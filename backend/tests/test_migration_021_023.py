@@ -1,19 +1,14 @@
-"""Hand-run script converting zero-quantity positions into closed records (quick 261107-nq6).
+"""Migrations 021 to 023 keep every existing value and add only what they say.
 
 Runs only against per-process scratch databases `monai_test_closezero_<token>`, created and
 dropped on the same server as conftest's guarded DATABASE_URL. Never touches `monai` or
-`monai_test`. CLI tests run the owner's real command as a subprocess. All values are
-synthetic; no test reaches the network (past-date FX rates are cached, J's adapter is stubbed).
+`monai_test`. All values are synthetic. test_convert_platform_to_usd.py uses the scratch helpers.
 """
 import ast
 import json
 import os
-import re
 import secrets
-import subprocess
-import sys
 from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -25,7 +20,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REV_020 = "c4f2a8e61d93"
 REV_021 = "e3b7a91c5d42"
 REV_022 = "b8d4e2f09a17"
-TOL = Decimal("0.00000001")
 FLOOR = date(2026, 2, 7)
 SCRATCH_PREFIX = "monai_test_closezero"
 TOKEN = secrets.token_hex(4)  # per-process: concurrent runs must not FORCE-drop each other
@@ -80,25 +74,6 @@ class _Scratch:
     def _drop(self):
         with self.admin.connect() as c:
             c.execute(text(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)'))
-
-
-@pytest.fixture(scope="module")
-def scratch_head():
-    with _Scratch("head", "head") as s:
-        yield s
-
-
-@pytest.fixture()
-def seeded(scratch_head):
-    """Fresh synthetic data A-I in the scratch DB. Returns ids by letter."""
-    eng = scratch_head.engine
-    with eng.begin() as c:
-        assert c.execute(text("SELECT current_database()")).scalar() == scratch_head.name
-        c.execute(text(WIPE))
-    ids = _seed(eng)
-    ids["engine"] = eng
-    ids["url"] = scratch_head.url
-    return ids
 
 
 def _own(c) -> tuple[str, str]:
@@ -203,24 +178,6 @@ def _rows(eng, table: str, where: str, **p) -> list[str]:
 
 def _session(eng):
     return sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)()
-
-
-def _cli(url: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, "-m", "backend.close_zero_positions", *args],
-        cwd=REPO_ROOT, env={**os.environ, "DATABASE_URL": url},
-        capture_output=True, text=True, timeout=120,
-    )
-
-
-def _line(out: str, ticker: str) -> str:
-    hits = [ln for ln in out.splitlines() if f"ticker={ticker} " in ln + " "]
-    assert len(hits) == 1, (ticker, out)
-    return hits[0]
-
-
-def _field(line: str, name: str) -> str:
-    return re.search(rf"{name}=(\S+)", line).group(1)
 
 
 # --- boot: nothing runs, nothing blocks -------------------------------------------------
@@ -356,176 +313,3 @@ def test_023_adds_columns_only():
             assert not any(a.name.split(".")[0] == "backend" for a in node.names)
         if isinstance(node, ast.ImportFrom):
             assert (node.module or "").split(".")[0] != "backend"
-
-
-def test_script_not_wired_to_boot():
-    files = [
-        "backend/entrypoint.sh", "backend/Dockerfile", "docker-compose.yml",
-        "backend/main.py", "backend/scheduler.py", "alembic/env.py",
-        *(str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "alembic" / "versions").glob("*.py")),
-    ]
-    for f in files:
-        assert "close_zero_positions" not in (REPO_ROOT / f).read_text(), f
-
-
-# --- the CLI ----------------------------------------------------------------------------
-
-
-def test_cli_defaults_to_dry_run(seeded):
-    before = _dump(seeded["engine"])
-    r = _cli(seeded["url"])
-    assert r.returncode == 0, r.stderr
-    out = r.stdout
-    assert out.splitlines()[0].startswith(f"database: {make_url(seeded['url']).database} ")
-    assert "dry run" in out.lower() and "convert: 2" in out
-    a, b = _line(out, "ZZCZA"), _line(out, "ZZCZB")
-    assert Decimal(_field(a, "realized")) == Decimal("310") and _field(a, "close_date") == "2026-03-05"
-    assert _field(a, "events") == "4" and _field(a, "events_before_snapshot_floor") == "2"
-    assert Decimal(_field(b, "realized")) == Decimal("210000") and _field(b, "close_date") == "2026-02-10"
-    assert _field(b, "events") == "2" and _field(b, "events_before_snapshot_floor") == "1"
-    assert "empty rows to delete (no events, no record): 1" in out
-    assert "cash rows left alone: 1" in out
-    assert _field(_line(out, "ZZCZC"), "left_alone") == "no_sell"
-    assert _field(_line(out, "ZZCZD"), "left_alone") == "negative_running_quantity"
-    assert _field(_line(out, "ZZCZE"), "left_alone") == "ledger_not_zero"
-    assert _dump(seeded["engine"]) == before
-
-
-def test_cli_apply_converts(seeded):
-    eng = seeded["engine"]
-    before = _dump(eng)
-    keep_ids = ",".join(str(seeded[k]) for k in "CDEFGI")
-    keep_tickers = "'ZZCZC','ZZCZD','ZZCZE','ZZCZF','CASH','ZZCZI'"
-    held = _rows(eng, "holdings", f"id IN ({keep_ids})")
-    held_ev = _rows(eng, "portfolio_events", f"ticker IN ({keep_tickers})")
-    r = _cli(seeded["url"], "--apply")
-    assert r.returncode == 0, r.stderr
-    after = _dump(eng)
-    assert after["transactions"] == before["transactions"]  # the sell's cash leg stays
-    assert _rows(eng, "holdings", f"id IN ({keep_ids})") == held  # E's quantity is not overwritten
-    assert _rows(eng, "portfolio_events", f"ticker IN ({keep_tickers})") == held_ev
-    recs = {x["ticker"]: x for x in map(json.loads, after["closed_positions"])}
-    assert set(recs) == {"ZZCZA", "ZZCZB"}
-    assert Decimal(str(recs["ZZCZA"]["realized_pnl"])) == Decimal("310")
-    assert Decimal(str(recs["ZZCZB"]["realized_pnl"])) == Decimal("210000")
-    assert not _rows(eng, "holdings", "ticker IN ('ZZCZA','ZZCZB','ZZCZH')")
-    assert not _rows(eng, "portfolio_events", "ticker IN ('ZZCZA','ZZCZB')")
-    # H: deleted with an audit row and no record.
-    assert len(_rows(eng, "audit_log", "entity='holding' AND operation='delete' AND entity_id=:i", i=seeded["H"])) == 1
-    assert not any(x["ticker"] == "ZZCZH" for x in map(json.loads, after["closed_positions"]))
-    assert "applied" in r.stdout.lower()
-
-
-def test_cli_apply_is_idempotent(seeded):
-    assert _cli(seeded["url"], "--apply").returncode == 0
-    mid = _dump(seeded["engine"])
-    r = _cli(seeded["url"], "--apply")
-    assert r.returncode == 0, r.stderr
-    assert "nothing to convert" in r.stdout.lower()
-    assert _dump(seeded["engine"]) == mid
-
-
-def test_cli_unknown_flag_writes_nothing(seeded):
-    before = _dump(seeded["engine"])
-    r = _cli(seeded["url"], "--force")
-    assert r.returncode != 0
-    assert _dump(seeded["engine"]) == before
-
-
-def test_cli_missing_table():
-    with _Scratch("old", REV_020) as s:
-        r = _cli(s.url, "--apply")
-        assert r.returncode != 0
-        assert "alembic upgrade head" in r.stdout
-        assert "Traceback" not in r.stdout + r.stderr
-        assert len((r.stdout + r.stderr).strip().splitlines()) <= 3  # name, mode, one line
-
-
-# --- run(): one transaction, one commit -------------------------------------------------
-
-
-def test_apply_is_one_transaction(seeded, monkeypatch):
-    import backend.close_zero_positions as czp
-
-    real, calls = czp.close_position_if_flat, []
-
-    def boom(db, ticker, platform_id):
-        calls.append(ticker)
-        if len(calls) == 2:
-            raise RuntimeError("synthetic failure on the second position")
-        return real(db, ticker, platform_id)
-
-    monkeypatch.setattr(czp, "close_position_if_flat", boom)
-    before = _dump(seeded["engine"])
-    db = _session(seeded["engine"])
-    try:
-        with pytest.raises(RuntimeError, match="synthetic failure"):
-            czp.run(db, apply=True)
-    finally:
-        db.close()
-    assert len(calls) == 2
-    assert _dump(seeded["engine"]) == before  # the first position was rolled back too
-
-
-def test_apply_aborts_if_cash_changes(seeded, monkeypatch):
-    import backend.close_zero_positions as czp
-    from backend.models import Transaction
-
-    real = czp.close_position_if_flat
-
-    def sneaky(db, ticker, platform_id):
-        rec = real(db, ticker, platform_id)
-        tx = db.get(Transaction, seeded["A_tx"])
-        if tx is not None:
-            db.delete(tx)
-        return rec
-
-    monkeypatch.setattr(czp, "close_position_if_flat", sneaky)
-    before = _dump(seeded["engine"])
-    db = _session(seeded["engine"])
-    try:
-        with pytest.raises(Exception, match="nothing was changed"):
-            czp.run(db, apply=True)
-    finally:
-        db.close()
-    assert _rows(seeded["engine"], "transactions", "id=:i", i=seeded["A_tx"])  # still there
-    assert _dump(seeded["engine"]) == before
-
-
-def test_realized_matches_and_total_unchanged(seeded, monkeypatch):
-    import backend.close_zero_positions as czp
-    from backend import fx
-    from backend.portfolio import _realized_for_position, portfolio_summary
-
-    # J: a USD position at zero with no cached rate; the adapter returns nothing, so no network.
-    monkeypatch.setitem(fx.FX_ADAPTERS, "frankfurter", lambda base, quote, as_of: None)
-    with seeded["engine"].begin() as c:
-        c.execute(text("INSERT INTO holdings (ticker, quantity, avg_cost, currency, platform_id) VALUES ('ZZCZJ', 0, 0, 'USD', :p)"), {"p": seeded["plat"]})
-        for kind, price, day in (("buy", "5", "2026-01-20"), ("sell", "6", "2026-01-21")):
-            c.execute(text(
-                "INSERT INTO portfolio_events (date, ticker, event_type, quantity, price, platform_id, currency) "
-                "VALUES (:d, 'ZZCZJ', :k, 1, :pr, :p, 'USD')"), {"d": day, "k": kind, "pr": price, "p": seeded["plat"]})
-    j_before = _rows(seeded["engine"], "holdings", "ticker='ZZCZJ'"), _rows(seeded["engine"], "portfolio_events", "ticker='ZZCZJ'")
-
-    db = _session(seeded["engine"])
-    try:
-        read = {t: _realized_for_position(db, t, seeded["plat"])["realized_pnl"] for t in ("ZZCZA", "ZZCZB")}
-        total_before = portfolio_summary(db)["total_realized_pnl"]
-        dry = czp.run(db, apply=False)
-        assert {c["ticker"]: c["realized"] for c in dry["convert"]} == read
-        assert [x["ticker"] for x in dry["left"] if x["reason"] == "no_rate"] == ["ZZCZJ"]
-        done = czp.run(db, apply=True)
-    finally:
-        db.close()
-    assert {c["ticker"] for c in done["convert"]} == {"ZZCZA", "ZZCZB"}
-
-    db = _session(seeded["engine"])
-    try:
-        stored = {r[0]: r[1] for r in db.execute(text("SELECT ticker, realized_pnl FROM closed_positions"))}
-        assert set(stored) == {"ZZCZA", "ZZCZB"}
-        for t, v in read.items():
-            assert abs(stored[t] - v) <= TOL
-        assert abs(portfolio_summary(db)["total_realized_pnl"] - total_before) <= TOL
-    finally:
-        db.close()
-    assert (_rows(seeded["engine"], "holdings", "ticker='ZZCZJ'"), _rows(seeded["engine"], "portfolio_events", "ticker='ZZCZJ'")) == j_before

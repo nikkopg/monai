@@ -12,17 +12,7 @@ composes the two sibling engines.
 
 from backend.db import SessionLocal
 from backend.investment_reconstruction import monthly_investment_series
-from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series
-
-# Composition-owned -- deliberately does NOT re-enumerate GAP_REASONS or
-# INVESTMENT_GAP_REASONS (that would be three places to keep in sync). Each
-# engine's own reason stays verbatim inside its own `liquid`/`investment`
-# sub-object; the three members below describe only the COMBINED verdict.
-COMPOSED_GAP_REASONS = (
-    "liquid_half_gapped",
-    "investment_half_gapped",
-    "both_halves_gapped",
-)
+from backend.reconstruction import monthly_liquid_series
 
 _MAX_MONTHS = 600
 
@@ -71,12 +61,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
     months is 50 years -- comfortably past this project's data floor -- and
     bounds the `generate_series` both sibling engines run.
 
-    23.1 D-06: the envelope also carries `liquid_drift_estimate`, the
-    computed anchor-day residual `backend.reconstruction.liquid_drift_estimate`
-    returns (or `None` when no liquid account has an anchor). It is computed fresh on every
-    call, on the same session as both halves, and reported ONCE at envelope
-    level -- never spread across rows, never persisted, never fabricated.
-
     Never commits its own session and never rolls back a caller-supplied
     one -- the transaction boundary belongs to the caller, same convention
     as both sibling engines.
@@ -111,8 +95,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
             )
 
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
 
         for month in sorted(liquid_months):
             lrow = liquid_by_month[month]
@@ -138,7 +120,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
             if honest:
                 total = liquid_sub["total"] + investment_sub["total"]
                 gap_reason = None
-                honest_months.append(month)
             else:
                 total = None
                 if not liquid_sub["honest"] and not investment_sub["honest"]:
@@ -147,7 +128,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
                     gap_reason = "liquid_half_gapped"
                 else:
                     gap_reason = "investment_half_gapped"
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
 
             rows.append(
                 {
@@ -163,16 +143,7 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
         return {
             "tool": "net_worth_history_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
-            "liquid_drift_estimate": liquid_drift_estimate(conn=db.connection()),
         }
     finally:
         if owns_db:
             db.close()
-
-
-# This module exposes no FastAPI route yet (plan 22-03 adds one), is not
-# registered in backend/tools.py's TOOLS dict, and is not registered as a
-# LlamaIndex FunctionTool in backend/query.py -- agent/MCP registration of
-# the trend series is explicitly deferred, out of NWH-01..06's scope.

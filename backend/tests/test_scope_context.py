@@ -76,7 +76,7 @@ def test_mcp_read_answers_for_admin_only(leak_world, client, api_key):  # noqa: 
 
 
 # ---------------------------------------------------------------------------
-# Hand-run scripts name the admin explicitly (D-11)
+# The hand-run script names the admin explicitly (D-11)
 # ---------------------------------------------------------------------------
 
 
@@ -87,11 +87,9 @@ def test_admin_user_id_is_the_active_admin(_admin_id, monkeypatch):
         users.admin_user_id()
 
 
-@pytest.mark.parametrize("script", ["close_zero_positions", "backfill_coin_fees", "convert_platform_to_usd"])
-def test_hand_run_script_acts_as_admin(leak_world, _admin_id, monkeypatch, capsys, script):  # noqa: F811
-    import importlib
+def test_hand_run_script_acts_as_admin(leak_world, _admin_id, monkeypatch, capsys):  # noqa: F811
+    import backend.convert_platform_to_usd as mod
 
-    mod = importlib.import_module(f"backend.{script}")
     seen: list = []
     real = mod.run
 
@@ -100,16 +98,14 @@ def test_hand_run_script_acts_as_admin(leak_world, _admin_id, monkeypatch, capsy
         return real(*a, **kw)
 
     monkeypatch.setattr(mod, "run", recorder)
-    pid = str(leak_world.platform_id["A"])
-    argv = {"close_zero_positions": [], "backfill_coin_fees": ["--platform-id", pid, "--ticker", "zz48none"],
-            "convert_platform_to_usd": ["--platform-id", pid]}[script]
+    argv = ["--platform-id", str(leak_world.platform_id["A"])]
     token = scope.CURRENT_USER_ID.set(None)
     try:
         mod.main(argv)  # dry run; whatever the work function reports, it ran
     finally:
         scope.CURRENT_USER_ID.reset(token)
     capsys.readouterr()
-    assert seen == [_admin_id], f"{script} ran as {seen}"
+    assert seen == [_admin_id], f"the script ran as {seen}"
 
 
 # ---------------------------------------------------------------------------

@@ -12,7 +12,8 @@ sit inside the bank account's ledger. A row-by-row reconciliation proved they ar
 absent from the live database. Implementing that formula would subtract
 money out of the bank ledger that was never there (D-04). The three replacement
 invariants (D-05) — additive restoration, transfer-pair closure, and anchor
-parity — are the real substance of this phase and are enforced by test in
+parity — are the real substance of this phase. Migration `014` checks the
+pair closure itself; the other two are enforced by test in
 `backend/tests_live_audit/test_reconstruction.py`, never eyeballed.
 
 Each month's liquid point is the plain per-account sum of that month's
@@ -20,12 +21,9 @@ records (the raw ledger plus recovered corrections for the LIVE liquid
 accounts), on a "ledger_plus_corrections" basis. No adjustment has to exist
 for a month to show a number; a month with no records equals the previous
 month by the cumulative sum. The "Investements" label is excluded because it
-is the investment half's concern, not the liquid half's (D-01) -- see
-`liquid_drift_estimate`'s Pitfall-1 guard in the test file. The two remaining
-gaps are a month before the first record (`pre_ledger`) and a month whose
-needed FX rate is unobtainable (`fx_unavailable`). The known archival residual
-the corrections leave on the table is disclosed once via
-`liquid_drift_estimate()`, never smoothed into the monthly figures.
+is the investment half's concern, not the liquid half's (D-01). The two
+remaining gaps are a month before the first record (`pre_ledger`) and a month
+whose needed FX rate is unobtainable (`fx_unavailable`).
 
 RECONCILING D-05.1 AGAINST THE D-03 GATE (read this before touching the
 recovered-component logic below):
@@ -100,25 +98,6 @@ _LIQUID_ACCOUNTS_SQL = (
 _EARLIEST_LIQUID_TX_SQL = (
     "SELECT MIN(t.date)::date FROM transactions t "
     "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS
-)
-
-# D-06 residual inputs, per live liquid account, both bounded at THAT
-# account's own anchor day (end_excl = anchor + 1 day) -- the same per-account
-# gate `reconstructed_liquid_by_month` applies to its recovered legs. Later
-# adjustments are unrelated to the archival residual and must not move this
-# figure.
-_ACCOUNT_CORRECTIONS_SQL = (
-    "SELECT COALESCE(SUM(c.amount), 0) FROM net_worth_corrections c "
-    "JOIN accounts a ON a.owner_user_id = c.owner_user_id AND a.name = c.orig_account "
-    "WHERE c.source = :source AND a.id = :account_id AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
-    "AND c.date < :end_excl"
-)
-
-_ACCOUNT_ADJUSTMENT_TOTAL_SQL = (
-    "SELECT COALESCE(SUM(t.amount), 0) FROM transactions t "
-    "JOIN accounts a ON a.id = t.account_id "
-    "WHERE a.type = 'liquid' AND a.id = :account_id AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS + " "
-    "AND t.category = 'Adjustment' AND t.date < :end_excl"
 )
 
 
@@ -226,12 +205,6 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
             conn.close()
 
 
-# This module exposes no FastAPI route, is not registered in
-# backend/tools.py's TOOLS dict, and is not registered as a LlamaIndex
-# FunctionTool in backend/query.py (D-14). Phase 22 composes it; Phase 23
-# renders it.
-
-
 def _needs_rate(by_account: dict, currency_by_key: dict) -> bool:
     return any(
         currency_by_key.get(key, fx.BASE) != fx.BASE and value != 0
@@ -327,8 +300,6 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
 
         # Pass 2: convert per account, then add (the only cross-account sum, now in IDR).
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
         for i, (month, month_end, by_account, basis, gap_reason) in enumerate(planned):
             if by_account is not None:
                 rate = None
@@ -352,7 +323,6 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
                         "gap_reason": gap_reason,
                     }
                 )
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
             else:
                 rows.append(
                     {
@@ -364,68 +334,11 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
 
         return {
             "tool": "reconstructed_liquid_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
         }
-    finally:
-        if owns_conn:
-            conn.close()
-
-
-def liquid_drift_estimate(*, conn=None) -> Decimal | None:
-    """D-06's computed anchor-day residual, never hard-coded -- an UPPER
-    bound on how far pre-anchor liquid balances may be overstated.
-
-    Per anchored live liquid account: the recovered corrections for that
-    account dated up to its own anchor day (what the
-    "ledger_plus_corrections" basis adds on top of the live ledger) minus
-    the Adjustment-category transactions on that account up to the same day
-    (the statement truth that replaced them). A positive residual means that
-    account's pre-anchor months are overstated. Only the POSITIVE residuals
-    are summed (WR-01): netting an understated account against an overstated
-    one would publish an "up to" figure smaller than a single account's own
-    overstatement (one overstated account can exceed the net figure).
-
-    Each account is bounded at its own anchor day (`end_excl = anchor + 1
-    day`): later adjustments are unrelated to the archival residual and must
-    never move this figure. Unanchored accounts contribute nothing -- there
-    is no statement truth to measure them against. The result is the D-06
-    caption input -- recomputed on every call, never persisted, and reported
-    once as a single headline figure, never spread across months (Phase 20's
-    residual rule).
-
-    Returns None when no live liquid account has an anchor: there is nothing
-    to measure against.
-    """
-    owns_conn = conn is None
-    conn = conn or engine.connect()
-    try:
-        anchors = _anchor_dates(conn)
-        if not any(anchors.values()):
-            return None
-        currency_by_key = {
-            i: currency for i, _name, currency in conn.execute(text(_LIQUID_ACCOUNTS_SQL), scope.uid_params()).fetchall()
-        }
-        bound = Decimal("0.00")
-        for account_id, anchor in anchors.items():
-            # Non-IDR accounts have no archival corrections: subtracting their
-            # native adjustment from IDR corrections would mix units (Pitfall 6).
-            if anchor is None or currency_by_key.get(account_id, fx.BASE) != fx.BASE:
-                continue
-            params = scope.uid_params(
-                {"source": _SOURCE, "account_id": account_id, "end_excl": anchor + timedelta(days=1)}
-            )
-            corrections = Decimal(str(conn.execute(text(_ACCOUNT_CORRECTIONS_SQL), params).scalar()))
-            adjustments = Decimal(
-                str(conn.execute(text(_ACCOUNT_ADJUSTMENT_TOTAL_SQL), params).scalar())
-            )
-            bound += max(corrections - adjustments, Decimal("0.00"))
-        return bound.quantize(Decimal("0.01"))
     finally:
         if owns_conn:
             conn.close()

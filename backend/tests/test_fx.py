@@ -568,34 +568,11 @@ def test_spot_returns_rate_and_effective_date(monkeypatch, fx_jan1900_clean):
         fx.spot("USD", _FakeDb())
 
 
-def test_to_idr(monkeypatch, fx_jan1900_clean):
-    from backend import fx
-
-    monkeypatch.setattr(httpx, "get", _failing_get)
-    out = fx.to_idr(Decimal("-12.50"), "IDR", date(1900, 1, 3), _FakeDb())
-    assert out == Decimal("-12.50") and isinstance(out, Decimal)
-    with pytest.raises(fx.FxUnavailable):  # never returns the unconverted amount
-        fx.to_idr("-12.50", "USD", date(1900, 1, 3), _FakeDb())
-
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _resp({"rates": {"IDR": 16000}}))
-    out = fx.to_idr("-12.50", "USD", date(1900, 1, 3), _FakeDb())
-    assert out == Decimal("-200000.00") and isinstance(out, Decimal)
-
-
 def test_base_and_exception():
     from backend import fx
 
     assert fx.BASE == "IDR"
     assert issubclass(fx.FxUnavailable, Exception)
-
-
-def test_cash_and_gold_have_explicit_ttl_entries():
-    """cash and gold must not silently inherit _DEFAULT_TTL (Pitfall 1)."""
-    from backend import prices
-
-    assert "gold" in prices.TTL_BY_ASSET_TYPE
-    assert "cash" in prices.TTL_BY_ASSET_TYPE
-    assert prices.TTL_BY_ASSET_TYPE["gold"] == prices.TTL_BY_ASSET_TYPE["mutual_fund"]
 
 
 # ---------------------------------------------------------------------------

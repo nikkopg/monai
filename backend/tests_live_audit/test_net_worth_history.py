@@ -112,14 +112,13 @@ def _months_back_to_ledger_start(db_session) -> int:
 
 
 def test_envelope_mirrors_both_sibling_engines(db_session):
-    """The composed envelope's five keys (23.1 D-06 adds
-    `liquid_drift_estimate`), the composition's own tool name (never either
+    """The composed envelope's keys, the composition's own tool name (never either
     engine's), and the zip-safety proof: the composed month vocabulary is
     set-equal to both sibling engines' month vocabularies for the same
     `months` argument."""
     from backend.investment_reconstruction import monthly_investment_series
     from backend.net_worth_history import monthly_net_worth_series
-    from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series
+    from backend.reconstruction import monthly_liquid_series
 
     months = 72
     conn = db_session.connection()
@@ -128,11 +127,10 @@ def test_envelope_mirrors_both_sibling_engines(db_session):
     liquid = monthly_liquid_series(months=months, conn=conn)
     investment = monthly_investment_series(months=months, db=db_session)
 
-    assert list(composed.keys()) == ["tool", "rows", "honest_months", "gap_summary", "liquid_drift_estimate"]
+    assert list(composed.keys()) == ["tool", "rows"]
     assert composed["tool"] == "net_worth_history_series"
     assert composed["tool"] not in (liquid["tool"], investment["tool"])
     assert len(composed["rows"]) == months
-    assert composed["liquid_drift_estimate"] == liquid_drift_estimate(conn=conn)
 
     composed_months = [r["month"] for r in composed["rows"]]
     assert len(composed_months) == len(set(composed_months)), composed_months
@@ -175,46 +173,37 @@ def test_combined_total_requires_both_halves_honest(db_session):
     """D-04/D-06. `honest` iff both halves honest; `total` is a Decimal sum
     when honest, `None` otherwise -- never a partial sum, never zero. The
     investment half arrives already carried forward from its last known
-    month; a liquid gap is never carried. `honest_months` mirrors the honest
-    rows in order."""
+    month; a liquid gap is never carried."""
     from backend.net_worth_history import monthly_net_worth_series
 
     result = monthly_net_worth_series(months=72, db=db_session)
     rows = result["rows"]
 
-    expected_honest_months = []
     for row in rows:
         both_honest = bool(row["liquid"]["honest"]) and bool(row["investment"]["honest"])
         assert row["honest"] == both_honest, row
         if both_honest:
-            expected_honest_months.append(row["month"])
             assert isinstance(row["total"], Decimal), row
             assert row["total"] == row["liquid"]["total"] + row["investment"]["total"], row
         else:
             assert row["total"] is None, row
 
-    assert result["honest_months"] == expected_honest_months
-
 
 def test_gap_reasons_are_members_of_their_enums(db_session):
-    """Every non-None gap_reason belongs to its own enum, and the composed
-    enum is disjoint from both sibling enums -- free text is never
-    emitted."""
+    """Every non-None gap_reason belongs to its own enum -- free text is
+    never emitted."""
     from backend.investment_reconstruction import INVESTMENT_GAP_REASONS
-    from backend.net_worth_history import COMPOSED_GAP_REASONS, monthly_net_worth_series
+    from backend.net_worth_history import monthly_net_worth_series
     from backend.reconstruction import GAP_REASONS
 
     result = monthly_net_worth_series(months=72, db=db_session)
     for row in result["rows"]:
         if row["gap_reason"] is not None:
-            assert row["gap_reason"] in COMPOSED_GAP_REASONS, row
+            assert row["gap_reason"] in ("liquid_half_gapped", "investment_half_gapped", "both_halves_gapped"), row
         if row["liquid"]["gap_reason"] is not None:
             assert row["liquid"]["gap_reason"] in GAP_REASONS, row
         if row["investment"]["gap_reason"] is not None:
             assert row["investment"]["gap_reason"] in INVESTMENT_GAP_REASONS, row
-
-    assert set(COMPOSED_GAP_REASONS) & set(GAP_REASONS) == set()
-    assert set(COMPOSED_GAP_REASONS) & set(INVESTMENT_GAP_REASONS) == set()
 
 
 def test_d05_spot_values_reproduce_preview(db_session):
@@ -650,7 +639,7 @@ def test_net_worth_history_module_has_no_write_imports():
     allowed_module_level = {
         "from backend.db import SessionLocal",
         "from backend.investment_reconstruction import monthly_investment_series",
-        "from backend.reconstruction import liquid_drift_estimate, monthly_liquid_series",
+        "from backend.reconstruction import monthly_liquid_series",
     }
     for lineno, line in module_level_imports:
         assert line.strip() in allowed_module_level, f"unexpected module-level import at {lineno}: {line}"
@@ -661,16 +650,12 @@ def test_net_worth_history_module_has_no_write_imports():
 
 def test_endpoint_returns_both_halves_per_row(client):
     """D-07, the HTTP contract. GET /cashflow/networth-history returns both
-    sub-objects per row, the D-06 `liquid_drift_estimate` envelope field, and
-    rejects out-of-range/non-integer `months` with 422."""
+    sub-objects per row and rejects out-of-range/non-integer `months` with 422."""
     resp = client.get("/cashflow/networth-history", params={"months": 12})
     assert resp.status_code == 200, resp.text
     body = resp.json()
 
-    assert set(body.keys()) == {"rows", "honest_months", "gap_summary", "liquid_drift_estimate"}
-    assert body["liquid_drift_estimate"] is None or isinstance(body["liquid_drift_estimate"], float), (
-        body["liquid_drift_estimate"]
-    )
+    assert set(body.keys()) == {"rows", "notes"}
     assert len(body["rows"]) == 12
     for row in body["rows"]:
         assert row.get("liquid") is not None, row

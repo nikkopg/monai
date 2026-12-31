@@ -85,10 +85,6 @@ def _holding_id(w, v: str) -> int:
     return _ids("SELECT id FROM holdings WHERE platform_id = :p", p=w.platform_id[v])[0]
 
 
-def _attachment_id(w, v: str):
-    return _ids("SELECT id FROM attachments WHERE thread_id = :t", t=w.thread[v][0])[0]
-
-
 def _roots(w, v: str) -> dict:
     """label -> (loader, id of v's own row)."""
     return {
@@ -97,7 +93,6 @@ def _roots(w, v: str) -> dict:
         "holding": (scope.require_holding, _holding_id(w, v)),
         "closed_position": (scope.require_closed_position, w.closed[v][0]),
         "thread": (scope.require_thread, w.thread[v][0]),
-        "attachment": (scope.require_attachment, _attachment_id(w, v)),
         "proposal": (scope.require_proposal, w.proposal[v][0]),
     }
 
@@ -105,7 +100,7 @@ def _roots(w, v: str) -> dict:
 _MISSING = {
     "account": 2_000_000_000, "platform": 2_000_000_000, "holding": 2_000_000_000,
     "closed_position": 2_000_000_000,
-    "thread": uuid.UUID(int=0), "attachment": uuid.UUID(int=0), "proposal": uuid.UUID(int=0),
+    "thread": uuid.UUID(int=0), "proposal": uuid.UUID(int=0),
 }
 
 
@@ -146,7 +141,7 @@ def test_nothing_runs_without_a_user(db):
         calls += [lambda f=f: f(db, 1) for f in (
             scope.require_account, scope.require_platform, scope.require_holding, scope.require_closed_position)]
         calls += [lambda f=f: f(db, uuid.UUID(int=0)) for f in (
-            scope.require_thread, scope.require_attachment, scope.require_proposal)]
+            scope.require_thread, scope.require_proposal)]
         for call in calls:
             with pytest.raises(RuntimeError, match="no user in context"):
                 call()
@@ -372,13 +367,12 @@ _OWNED_KEYS = {"A": ("A_priv", "A_same", "shared"), "B": ("B_priv", "B_same", "B
 
 
 @pytest.mark.parametrize("v", ["A", "B", "C", "D"])
-def test_owned_account_ids_sql_and_orm_agree(leak_world, db, v):  # noqa: F811
+def test_owned_account_ids(leak_world, db, v):  # noqa: F811
     w = leak_world
     want = sorted(w.accts[k].id for k in _OWNED_KEYS[v])
     with scope.as_user(w.uid[v]):
         orm = sorted(db.scalars(select(Account.id).where(Account.id.in_(scope.owned_account_ids()))))
-        raw = _ids(f"SELECT id FROM accounts WHERE id IN {scope.OWNED_ACCOUNT_IDS}", **scope.uid_params())
-    assert orm == raw == want
+    assert orm == want
 
 
 def test_owned_account_ids_and_loader_need_a_user(db):

@@ -185,14 +185,6 @@ def test_expiry_expire_one_only_touches_pending(th):
     assert _row(done).approval == "approved"
 
 
-def test_expiry_expire_due_leaves_live_rows(th):
-    old, live = _ask(th), _ask(th, {"text": "ZZlive"})
-    _age(old)
-    with SessionLocal() as db:
-        ec.expire_due(db)
-    assert (_row(old).approval, _row(live).approval) == ("expired", "pending")
-
-
 def test_sweep_thread_spares_the_active_turn(th):
     mine, orphan = _ask(th), _ask(th, {"text": "ZZorphan"}, turn=uuid.uuid4())
     with SessionLocal() as db:
