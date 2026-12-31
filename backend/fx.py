@@ -309,20 +309,6 @@ def at_rate(native, rate) -> Decimal:
     return (Decimal(str(native)) * Decimal(str(rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def to_idr(amount, currency: str, on: date, db: Session) -> Decimal:
-    """`amount` of `currency` as BASE on `on`; exact Decimal, unrounded.
-
-    Raises FxUnavailable when no rate exists — never returns the unconverted amount.
-    """
-    amt = Decimal(str(amount))
-    if currency.upper() == BASE:
-        return amt
-    rate = get_rate(currency, BASE, on, db)
-    if rate is None:
-        raise FxUnavailable(f"No {currency}->{BASE} rate for {on}")
-    return amt * rate
-
-
 def _store_range(base: str, quote: str, start: date, end: date) -> int:
     """Fetch [start, end] in ONE range call and insert the missing past rows.
 

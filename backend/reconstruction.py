@@ -205,12 +205,6 @@ def reconstructed_liquid_by_month(months: int = 72, *, conn=None) -> list[dict]:
             conn.close()
 
 
-# This module exposes no FastAPI route, is not registered in
-# backend/tools.py's TOOLS dict, and is not registered as a LlamaIndex
-# FunctionTool in backend/query.py (D-14). Phase 22 composes it; Phase 23
-# renders it.
-
-
 def _needs_rate(by_account: dict, currency_by_key: dict) -> bool:
     return any(
         currency_by_key.get(key, fx.BASE) != fx.BASE and value != 0

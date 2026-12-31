@@ -571,10 +571,3 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
     finally:
         if owns_db:
             db.close()
-
-
-# This module exposes no FastAPI route, is not registered in
-# backend/tools.py's TOOLS dict, and is not registered as a LlamaIndex
-# FunctionTool in backend/query.py -- same posture as backend/reconstruction.py
-# (D-14). Plan 21-02 composes the honesty-gated public series; Phase 22
-# composes it with the liquid side; Phase 23 renders it.

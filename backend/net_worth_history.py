@@ -14,16 +14,6 @@ from backend.db import SessionLocal
 from backend.investment_reconstruction import monthly_investment_series
 from backend.reconstruction import monthly_liquid_series
 
-# Composition-owned -- deliberately does NOT re-enumerate GAP_REASONS or
-# INVESTMENT_GAP_REASONS (that would be three places to keep in sync). Each
-# engine's own reason stays verbatim inside its own `liquid`/`investment`
-# sub-object; the three members below describe only the COMBINED verdict.
-COMPOSED_GAP_REASONS = (
-    "liquid_half_gapped",
-    "investment_half_gapped",
-    "both_halves_gapped",
-)
-
 _MAX_MONTHS = 600
 
 
@@ -157,9 +147,3 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
     finally:
         if owns_db:
             db.close()
-
-
-# This module exposes no FastAPI route yet (plan 22-03 adds one), is not
-# registered in backend/tools.py's TOOLS dict, and is not registered as a
-# LlamaIndex FunctionTool in backend/query.py -- agent/MCP registration of
-# the trend series is explicitly deferred, out of NWH-01..06's scope.

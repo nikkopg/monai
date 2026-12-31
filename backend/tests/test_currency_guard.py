@@ -1229,7 +1229,6 @@ def test_trend_total_survives_a_broken_live_balance_read(monkeypatch):
     monkeypatch.setattr(tools, "account_balances", boom)
     newest = net_worth_history.monthly_net_worth_series(months=5)["rows"][-1]
     assert (newest["honest"], newest["total"], newest["gap_reason"]) == (True, Decimal("210.00"), None)
-    assert len(net_worth_history.COMPOSED_GAP_REASONS) == 3
 
 
 def _recording_range(monkeypatch) -> list[tuple]:

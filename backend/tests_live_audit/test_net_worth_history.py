@@ -190,24 +190,20 @@ def test_combined_total_requires_both_halves_honest(db_session):
 
 
 def test_gap_reasons_are_members_of_their_enums(db_session):
-    """Every non-None gap_reason belongs to its own enum, and the composed
-    enum is disjoint from both sibling enums -- free text is never
-    emitted."""
+    """Every non-None gap_reason belongs to its own enum -- free text is
+    never emitted."""
     from backend.investment_reconstruction import INVESTMENT_GAP_REASONS
-    from backend.net_worth_history import COMPOSED_GAP_REASONS, monthly_net_worth_series
+    from backend.net_worth_history import monthly_net_worth_series
     from backend.reconstruction import GAP_REASONS
 
     result = monthly_net_worth_series(months=72, db=db_session)
     for row in result["rows"]:
         if row["gap_reason"] is not None:
-            assert row["gap_reason"] in COMPOSED_GAP_REASONS, row
+            assert row["gap_reason"] in ("liquid_half_gapped", "investment_half_gapped", "both_halves_gapped"), row
         if row["liquid"]["gap_reason"] is not None:
             assert row["liquid"]["gap_reason"] in GAP_REASONS, row
         if row["investment"]["gap_reason"] is not None:
             assert row["investment"]["gap_reason"] in INVESTMENT_GAP_REASONS, row
-
-    assert set(COMPOSED_GAP_REASONS) & set(GAP_REASONS) == set()
-    assert set(COMPOSED_GAP_REASONS) & set(INVESTMENT_GAP_REASONS) == set()
 
 
 def test_d05_spot_values_reproduce_preview(db_session):
