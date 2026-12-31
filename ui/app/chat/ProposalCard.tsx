@@ -97,20 +97,23 @@ export function clearProposalToken(id: string): void {
 // (D-01, D-02, D-03, D-10). Rehydration decision table: 36-UI-SPEC section 7.
 // ---------------------------------------------------------------------------
 
-/** POST the confirm call; shared by the card and the plan bar. No React state. */
-export async function confirmProposal(
+/** POST a confirm or reject; confirm is shared by the card and the plan bar. No React state. */
+export async function decideProposal(
   id: string,
-  token: string | null
+  action: "confirm" | "reject",
+  token?: string | null
 ): Promise<{ ok: true } | { ok: false; text: string; decidedBy?: string; status?: string }> {
   try {
-    const r = await fetch(`/api/proposals/${id}/confirm`, {
+    const r = await fetch(`/api/proposals/${id}/${action}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
+      // Only a confirm carries the single-use token.
+      ...(action === "confirm"
+        ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) }
+        : {}),
     });
     if (r.ok) return { ok: true };
     const d = await r.json().catch(() => ({}));
-    if (r.status === 410) return { ok: false, text: "Expired. Ask again to redo this" };
+    if (action === "confirm" && r.status === 410) return { ok: false, text: "Expired. Ask again to redo this" };
     const text = d.detail || `Error ${r.status}`;
     // A 409 that names the person who decided first (D-08).
     if (r.status === 409 && typeof d.decided_by === "string") return { ok: false, text, decidedBy: d.decided_by, status: d.status };
@@ -240,43 +243,21 @@ export default function ProposalCard({
     opacity: expired && pending ? 0.6 : 1,
   };
 
-  async function handleApprove() {
+  async function decide(action: "confirm" | "reject") {
     setBusy(true);
     setError(null);
     try {
-      const r = await confirmProposal(proposal.id, token);
+      const r = await decideProposal(proposal.id, action, token);
       if (r.ok) {
-        setStatus("applied");
+        setStatus(action === "confirm" ? "applied" : "rejected");
         clearProposalToken(proposal.id);
-        onApplied();
+        if (action === "confirm") onApplied();
+        else onRejected();
       } else if (r.decidedBy) {
         setDecided({ status: r.status ?? "", by: r.decidedBy });
       } else {
         setError(r.text);
       }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleReject() {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await fetch(`/api/proposals/${proposal.id}/reject`, {
-        method: "POST",
-      });
-      if (r.ok) {
-        setStatus("rejected");
-        clearProposalToken(proposal.id);
-        onRejected();
-      } else {
-        const d = await r.json().catch(() => ({}));
-        if (r.status === 409 && typeof d.decided_by === "string") setDecided({ status: d.status ?? "", by: d.decided_by });
-        else setError(d.detail || `Error ${r.status}`);
-      }
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Network error");
     } finally {
       setBusy(false);
     }
@@ -408,7 +389,7 @@ export default function ProposalCard({
               opacity: approveDisabled ? 0.5 : 1,
               cursor: approveDisabled ? "not-allowed" : "pointer",
             }}
-            onClick={handleApprove}
+            onClick={() => void decide("confirm")}
             disabled={approveDisabled}
             aria-describedby={unapprovableReason ? noticeId : undefined}
           >
@@ -419,7 +400,7 @@ export default function ProposalCard({
               ...btnGhost,
               cursor: rejectDisabled ? "not-allowed" : "pointer",
             }}
-            onClick={handleReject}
+            onClick={() => void decide("reject")}
             disabled={rejectDisabled}
           >
             {busy ? "…" : "Reject"}
