@@ -11,8 +11,6 @@
 
 Everything listens on `127.0.0.1` only, and each part needs its own secret.
 
-`poc/` is the original prototype. It isn't used.
-
 ## The main rule: the assistant never does its own maths
 
 An early version let the AI write database queries itself. On real data it picked the wrong year, counted salary as spending, and returned the wrong answers with full confidence.

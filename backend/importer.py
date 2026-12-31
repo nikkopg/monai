@@ -1,9 +1,8 @@
 """
 Wallet by BudgetBakers CSV import.
 
-Self-contained (does not import from the throwaway poc/ package). Parses the
-semicolon-delimited Wallet export, validates required columns, enforces a single
-primary currency, and bulk-inserts into Postgres via SQLAlchemy.
+Parses the semicolon-delimited Wallet export, validates required columns, enforces a
+single primary currency, and bulk-inserts into Postgres via SQLAlchemy.
 
 Rows go only into accounts the importer owns, found by exact name; an unknown name creates
 an owned IDR account. A name that matches an account shared with the importer (any letter
