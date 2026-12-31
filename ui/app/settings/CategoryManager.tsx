@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { tokens, input, btn, btnGhost, categoryPalette } from "../styles";
+import { extractDetail, send } from "../lib/api";
 import ConfirmDialog from "../overview/ConfirmDialog";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";
 
@@ -91,20 +92,6 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-async function extractDetail(r: Response): Promise<string> {
-  let detail = `HTTP ${r.status}`;
-  try {
-    const errBody = await r.json();
-    detail =
-      typeof errBody?.detail === "string"
-        ? errBody.detail
-        : errBody?.detail?.message ?? detail;
-  } catch {
-    // keep the status-based detail
-  }
-  return detail;
-}
-
 const badgeStyle: React.CSSProperties = {
   fontSize: "var(--fs-xs, 12px)",
   // muted text on the border tint was 2.85:1; on tint2 it passes 4.5:1.
@@ -168,55 +155,37 @@ export default function CategoryManager({ isAdmin }: Props) {
     setEditFlow({ mode: "idle" });
   }
 
+  /** Send a change; false (with the error on screen) when it did not go through. */
+  async function mutate(verb: string, ...req: Parameters<typeof send>): Promise<boolean> {
+    setError(null);
+    const fail = await send(...req);
+    if (fail !== null) setError(`Couldn't ${verb} category: ${fail}. Nothing was changed.`);
+    return fail === null;
+  }
+
   async function saveAdd() {
     if (editFlow.mode !== "add") return;
     const { parentId, name, color, icon, kind } = editFlow;
-    setError(null);
-    try {
-      const body: Record<string, unknown> = { name, parent_id: parentId, icon: icon || null };
-      if (parentId === null) {
-        body.kind = kind;
-        body.color = color;
-      } else if (color) {
-        body.color = color;
-      }
-      const r = await fetch("/api/categories", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        setEditFlow({ mode: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't add category: ${await extractDetail(r)}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(`Couldn't add category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
+    const body: Record<string, unknown> = { name, parent_id: parentId, icon: icon || null };
+    if (parentId === null) {
+      body.kind = kind;
+      body.color = color;
+    } else if (color) {
+      body.color = color;
     }
+    if (!(await mutate("add", "/api/categories", "POST", body))) return;
+    setEditFlow({ mode: "idle" });
+    await loadCategories();
   }
 
   async function saveEdit() {
     if (editFlow.mode !== "edit") return;
     const { node, name, color, icon } = editFlow;
-    setError(null);
-    try {
-      const body: Record<string, unknown> = { color, icon: icon || null };
-      if (!node.is_system) body.name = name;
-      const r = await fetch(`/api/categories/${node.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        setEditFlow({ mode: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't edit category: ${await extractDetail(r)}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(`Couldn't edit category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-    }
+    const body: Record<string, unknown> = { color, icon: icon || null };
+    if (!node.is_system) body.name = name;
+    if (!(await mutate("edit", `/api/categories/${node.id}`, "PUT", body))) return;
+    setEditFlow({ mode: "idle" });
+    await loadCategories();
   }
 
   async function attemptDelete(node: CategoryNode) {
@@ -271,20 +240,9 @@ export default function CategoryManager({ isAdmin }: Props) {
   async function confirmReassignDelete() {
     if (deleteFlow.stage !== "reassign") return;
     const { node, targetId } = deleteFlow;
-    setError(null);
-    try {
-      const r = await fetch(`/api/categories/${node.id}?reassign_to=${targetId}`, { method: "DELETE" });
-      if (r.ok) {
-        setDeleteFlow({ stage: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't delete category: ${await extractDetail(r)}. Nothing was changed.`);
-        setDeleteFlow({ stage: "idle" });
-      }
-    } catch (e) {
-      setError(`Couldn't delete category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-      setDeleteFlow({ stage: "idle" });
-    }
+    const ok = await mutate("delete", `/api/categories/${node.id}?reassign_to=${targetId}`, "DELETE");
+    setDeleteFlow({ stage: "idle" });
+    if (ok) await loadCategories();
   }
 
   function openMergePicker(from: CategoryNode) {
@@ -301,24 +259,9 @@ export default function CategoryManager({ isAdmin }: Props) {
   async function submitMerge() {
     if (mergeFlow.stage !== "confirming") return;
     const { from, into } = mergeFlow;
-    setError(null);
-    try {
-      const r = await fetch("/api/categories/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from_name: from.name, into_name: into }),
-      });
-      if (r.ok) {
-        setMergeFlow({ stage: "idle" });
-        await loadCategories();
-      } else {
-        setError(`Couldn't merge category: ${await extractDetail(r)}. Nothing was changed.`);
-        setMergeFlow({ stage: "idle" });
-      }
-    } catch (e) {
-      setError(`Couldn't merge category: ${e instanceof Error ? e.message : "Network error"}. Nothing was changed.`);
-      setMergeFlow({ stage: "idle" });
-    }
+    const ok = await mutate("merge", "/api/categories/merge", "POST", { from_name: from.name, into_name: into });
+    setMergeFlow({ stage: "idle" });
+    if (ok) await loadCategories();
   }
 
   function renderChip(node: CategoryNode) {
