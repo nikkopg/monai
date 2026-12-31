@@ -849,3 +849,18 @@ def test_dividend_stays_unfunded(authed, db):
         "platform_id": plat, "currency": "IDR", "date": "2024-03-01"})
     assert r.status_code == 201, r.text
     assert abs((_total(db) - base) - Decimal("30")) <= TOL
+
+
+@pytest.mark.parametrize("events, reason", [
+    ([("buy", 2)], "no_sell"),
+    ([("buy", 2), ("sell", 1)], "ledger_not_zero"),
+    ([("sell", 1), ("buy", 1)], "negative_running_quantity"),
+    ([("buy", 2), ("sell", 2)], None),
+])
+def test_close_blocker_names_why_a_position_stays_open(events, reason):
+    from types import SimpleNamespace as NS
+
+    from backend.writes import close_blocker
+
+    ledger = [NS(event_type=t, quantity=Decimal(q)) for t, q in events]
+    assert close_blocker(NS(asset_type="stock", ticker=T), ledger) == reason
