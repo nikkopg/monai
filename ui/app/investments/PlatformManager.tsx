@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { tokens, card, input, btn } from "../styles";
+import { tokens, card, input, btn, btnText } from "../styles";
 import { sectionTitle } from "./sectionStyles";
 import RowMenu from "../components/RowMenu";
 import ConfirmDialog from "../overview/ConfirmDialog";
@@ -25,6 +25,8 @@ export type Platform = { id: number; name: string; kind: string | null; currency
 
 const CCY_HINT =
   "Starting currency for new tickers on this platform. Positions you already hold keep theirs.";
+
+const cancelBtn = { ...btnText, padding: "1px 6px", fontSize: "var(--fs-xs, 12px)" };
 
 type Props = {
   platforms: Platform[];
@@ -226,13 +228,7 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
                     <button
                       type="button"
                       onClick={() => setEditingId(null)}
-                      style={{
-                        background: "transparent",
-                        color: tokens.color.muted3,
-                        border: "none",
-                        fontSize: "var(--fs-xs, 12px)",
-                        cursor: "pointer",
-                      }}
+                      style={cancelBtn}
                     >
                       Cancel
                     </button>
@@ -304,13 +300,7 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
             <button
               type="button"
               onClick={() => setAdding(false)}
-              style={{
-                background: "transparent",
-                color: tokens.color.muted3,
-                border: "none",
-                fontSize: "var(--fs-xs, 12px)",
-                cursor: "pointer",
-              }}
+              style={cancelBtn}
             >
               Cancel
             </button>

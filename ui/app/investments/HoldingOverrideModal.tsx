@@ -3,7 +3,7 @@
 import { useEffect, useId, useState } from "react";
 import Modal from "../components/Modal";
 
-import { input, btn, label, tokens } from "../styles";
+import { input, btn, btnText, label, tokens } from "../styles";
 import { hint } from "../settings/mcpShared";
 import { extractDetail } from "../lib/api";
 import { fmtAmount } from "../lib/money";
@@ -363,21 +363,9 @@ export default function HoldingOverrideModal({
         <div
           style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
         >
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            style={{
-              background: "transparent",
-              color: "#716c5f",
-              border: "none",
-              padding: "8px 16px",
-              fontSize: "var(--fs-body, 14px)",
-              cursor: "pointer",
-            }}
-          >
-            Cancel
-          </button>
+          <button type="button" disabled={saving} onClick={onClose} style={btnText}>
+              Cancel
+            </button>
           <button
             style={btn}
             type="submit"

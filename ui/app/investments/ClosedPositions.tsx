@@ -9,7 +9,7 @@
 
 import { useState } from "react";
 
-import { tokens, input, btn } from "../styles";
+import { tokens, input, btn, btnText } from "../styles";
 import { extractDetail } from "../lib/api";
 import { fmtAmountSigned } from "../lib/money";
 import RowMenu from "../components/RowMenu";
@@ -25,14 +25,7 @@ export type ClosedPosition = {
   close_date: string;
 };
 
-const textBtn: React.CSSProperties = {
-  background: "transparent",
-  border: "none",
-  padding: "4px 8px",
-  fontSize: "var(--fs-body, 13px)",
-  cursor: "pointer",
-  color: tokens.color.muted3,
-};
+const textBtn = { ...btnText, padding: "4px 8px", fontSize: "var(--fs-body, 13px)" };
 
 export default function ClosedPositions({
   rows,

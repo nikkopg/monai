@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { tokens, card, btnDark, notice } from "../styles";
+import { tokens, card, btnDark, btnText, notice } from "../styles";
 import { sectionTitle, columnHeader, groupRow } from "./sectionStyles";
 import { type Platform } from "./PlatformManager";
 import ClosedPositions, { type ClosedPosition } from "./ClosedPositions";
@@ -685,7 +685,7 @@ export default function InvestmentsPage() {
                 <button
                   type="button"
                   onClick={() => setDeleteError(null)}
-                  style={rowAction}
+                  style={{ ...btnText, padding: 0, fontSize: "var(--fs-xs, 12px)" }}
                 >
                   Dismiss
                 </button>
@@ -1091,12 +1091,3 @@ export default function InvestmentsPage() {
     </div>
   );
 }
-
-const rowAction: React.CSSProperties = {
-  background: "transparent",
-  color: tokens.color.muted3,
-  border: "none",
-  cursor: "pointer",
-  fontSize: "var(--fs-xs, 12px)",
-  padding: 0,
-};
