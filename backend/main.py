@@ -627,11 +627,10 @@ def delete_platform(
                 },
             )
         scope.require_platform(db, reassign_to)
-        reassigned = apply_delete_platform(db, platform_id, before, reassign_to=reassign_to)
     else:
-        reassigned = apply_delete_platform(db, platform_id, before)
-
-    db.commit()
+        reassign_to = None
+    with _write(db):
+        reassigned = apply_delete_platform(db, platform_id, before, reassign_to=reassign_to)
     return {"status": "deleted", "reassigned": reassigned}
 
 

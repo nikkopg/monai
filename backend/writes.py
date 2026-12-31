@@ -166,7 +166,7 @@ def apply_edit_transaction(db: Session, tx_id: int, after: dict, before: dict | 
     if tx.transfer_pair_id is not None:
         raise ValueError(
             f"Transaction {tx_id} is one leg of transfer pair {tx.transfer_pair_id} — "
-            "use the pair-aware transfer function, or pass allow_paired=True (D-04)"
+            "use the pair-aware transfer function (D-04)"
         )
     coupon_ev = None
     if after.get("amount") is not None:
