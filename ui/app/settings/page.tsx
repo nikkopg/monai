@@ -311,7 +311,7 @@ export default function SettingsPage() {
                 ? "Manage the category hierarchy used across cashflow and chat."
                 : "Add the categories you need. The admin renames, merges and deletes them."}
             </div>
-            <CategoryManager onChanged={() => {}} isAdmin={isAdmin === true} />
+            <CategoryManager isAdmin={isAdmin === true} />
           </div>
 
           {/* Card: Accounts — balances, rename/delete, adjust balance (moved from
