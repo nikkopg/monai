@@ -305,8 +305,6 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
 
         # Pass 2: convert per account, then add (the only cross-account sum, now in IDR).
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
         for i, (month, month_end, by_account, basis, gap_reason) in enumerate(planned):
             if by_account is not None:
                 rate = None
@@ -330,7 +328,6 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
                         "gap_reason": gap_reason,
                     }
                 )
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
             else:
                 rows.append(
                     {
@@ -342,13 +339,10 @@ def monthly_liquid_series(months: int = 72, *, conn=None) -> dict:
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
 
         return {
             "tool": "reconstructed_liquid_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
         }
     finally:
         if owns_conn:

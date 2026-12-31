@@ -614,7 +614,7 @@ def test_series_envelope_mirrors_the_liquid_sibling(db_session):
     from backend import reconstruction
 
     result = recon.monthly_investment_series(months=12, db=db_session)
-    assert list(result.keys()) == ["tool", "rows", "honest_months", "gap_summary"]
+    assert list(result.keys()) == ["tool", "rows"]
 
     expected_row_keys = [
         "month",

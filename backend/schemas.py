@@ -557,12 +557,9 @@ class NetWorthHistoryRowOut(BaseModel):
 
 
 class NetWorthHistoryResponse(BaseModel):
-    """GET /cashflow/networth-history payload (NWH-02); preserves the
-    four-key envelope both reconstruction engines return."""
+    """GET /cashflow/networth-history payload (NWH-02)."""
 
     rows: list[NetWorthHistoryRowOut]
-    honest_months: list[str]
-    gap_summary: dict[str, int]
     notes: list[str] = []  # D-18: one sentence per account that stopped being shared with the viewer
 
 

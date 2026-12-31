@@ -127,7 +127,7 @@ def test_envelope_mirrors_both_sibling_engines(db_session):
     liquid = monthly_liquid_series(months=months, conn=conn)
     investment = monthly_investment_series(months=months, db=db_session)
 
-    assert list(composed.keys()) == ["tool", "rows", "honest_months", "gap_summary"]
+    assert list(composed.keys()) == ["tool", "rows"]
     assert composed["tool"] == "net_worth_history_series"
     assert composed["tool"] not in (liquid["tool"], investment["tool"])
     assert len(composed["rows"]) == months
@@ -173,25 +173,20 @@ def test_combined_total_requires_both_halves_honest(db_session):
     """D-04/D-06. `honest` iff both halves honest; `total` is a Decimal sum
     when honest, `None` otherwise -- never a partial sum, never zero. The
     investment half arrives already carried forward from its last known
-    month; a liquid gap is never carried. `honest_months` mirrors the honest
-    rows in order."""
+    month; a liquid gap is never carried."""
     from backend.net_worth_history import monthly_net_worth_series
 
     result = monthly_net_worth_series(months=72, db=db_session)
     rows = result["rows"]
 
-    expected_honest_months = []
     for row in rows:
         both_honest = bool(row["liquid"]["honest"]) and bool(row["investment"]["honest"])
         assert row["honest"] == both_honest, row
         if both_honest:
-            expected_honest_months.append(row["month"])
             assert isinstance(row["total"], Decimal), row
             assert row["total"] == row["liquid"]["total"] + row["investment"]["total"], row
         else:
             assert row["total"] is None, row
-
-    assert result["honest_months"] == expected_honest_months
 
 
 def test_gap_reasons_are_members_of_their_enums(db_session):
@@ -664,7 +659,7 @@ def test_endpoint_returns_both_halves_per_row(client):
     assert resp.status_code == 200, resp.text
     body = resp.json()
 
-    assert set(body.keys()) == {"rows", "honest_months", "gap_summary"}
+    assert set(body.keys()) == {"rows", "notes"}
     assert len(body["rows"]) == 12
     for row in body["rows"]:
         assert row.get("liquid") is not None, row

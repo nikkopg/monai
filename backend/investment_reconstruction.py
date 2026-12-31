@@ -427,8 +427,7 @@ def _honesty(
 
 def monthly_investment_series(months: int = 72, *, db: Session | None = None) -> dict:
     """The Phase 20-shaped envelope for the investment side (D-05): the same
-    four keys (`tool`, `rows`, `honest_months`, `gap_summary`) as
-    `monthly_liquid_series`, `rows` keyed by the same `month` strings so
+    `tool` and `rows` keys as `monthly_liquid_series`, `rows` keyed by the same `month` strings so
     Phase 22 can zip the two series.
 
     Real `portfolio_value_history` snapshots are reused VERBATIM for every
@@ -471,8 +470,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
         }
 
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
 
         for raw in raw_rows:
             month = raw["month"]
@@ -513,7 +510,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
                 continue
 
             in_snapshot_regime = snapshot_floor is not None and month_end >= snapshot_floor
@@ -563,7 +559,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
             elif honest and basis == "replay":
                 by_position = raw["replay_by_position"]
                 rows.append(
@@ -579,7 +574,6 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": None,
                     }
                 )
-                honest_months.append(month)
             else:
                 rows.append(
                     {
@@ -592,13 +586,10 @@ def monthly_investment_series(months: int = 72, *, db: Session | None = None) ->
                         "gap_reason": gap_reason,
                     }
                 )
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
 
         return {
             "tool": "reconstructed_investment_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
         }
     finally:
         if owns_db:

@@ -105,8 +105,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
             )
 
         rows: list[dict] = []
-        gap_counts: dict[str, int] = {}
-        honest_months: list[str] = []
 
         for month in sorted(liquid_months):
             lrow = liquid_by_month[month]
@@ -132,7 +130,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
             if honest:
                 total = liquid_sub["total"] + investment_sub["total"]
                 gap_reason = None
-                honest_months.append(month)
             else:
                 total = None
                 if not liquid_sub["honest"] and not investment_sub["honest"]:
@@ -141,7 +138,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
                     gap_reason = "liquid_half_gapped"
                 else:
                     gap_reason = "investment_half_gapped"
-                gap_counts[gap_reason] = gap_counts.get(gap_reason, 0) + 1
 
             rows.append(
                 {
@@ -157,8 +153,6 @@ def monthly_net_worth_series(months: int = 72, *, db=None) -> dict:
         return {
             "tool": "net_worth_history_series",
             "rows": rows,
-            "honest_months": honest_months,
-            "gap_summary": gap_counts,
         }
     finally:
         if owns_db:
