@@ -5,6 +5,8 @@ import { useSearchParams } from "next/navigation";
 
 import { tokens, card, input, btn, btnDark, btnGhost, dangerBtn, pageTitle } from "../styles";
 import TransactionModal, {
+  flattenCategories,
+  type CategoryNode,
   type Tx as ModalTx,
   type AccountOption,
 } from "../overview/TransactionModal";
@@ -51,31 +53,6 @@ function lockReason(tx: Tx): string | undefined {
   if (tx.trade_locked) return LOCK_TRADE;
   if (tx.counter_leg_hidden) return LOCK_TRANSFER;
   return undefined;
-}
-
-// Categories are a 3-level hierarchy (GET /categories). Mirrors
-// TransactionModal.tsx's local flattenCategories helper verbatim — not
-// exported anywhere in the codebase today, so duplicated here rather than
-// introducing a new shared module for a single small pure function.
-type CategoryNode = {
-  id: number;
-  name: string;
-  is_system: boolean;
-  children: CategoryNode[];
-};
-
-function flattenCategories(
-  nodes: CategoryNode[],
-  depth = 0
-): { name: string; depth: number }[] {
-  return nodes.flatMap((n) =>
-    n.is_system
-      ? []
-      : [
-          { name: n.name, depth },
-          ...flattenCategories(n.children ?? [], depth + 1),
-        ]
-  );
 }
 
 type LedgerRow =
@@ -1189,6 +1166,7 @@ function RecordsInner() {
         <TransactionModal
           editingTx={editingTx}
           accounts={accounts}
+          categories={categoryOptions}
           onClose={() => {
             setModalOpen(false);
             setEditingTx(null);

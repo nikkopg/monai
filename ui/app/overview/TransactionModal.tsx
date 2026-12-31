@@ -13,7 +13,7 @@ import { useEcbRate } from "../lib/ecb";
 // returns a tree, and a name the backend does not recognise resolves to
 // Uncategorized rather than creating anything. Creating categories therefore
 // lives in Settings > Categories, not in this modal.
-type CategoryNode = {
+export type CategoryNode = {
   id: number;
   name: string;
   is_system: boolean;
@@ -24,7 +24,7 @@ type CategoryNode = {
 // and their children are both selectable. System nodes (Transfer,
 // Uncategorized) are omitted: "(no category)" already resolves to
 // Uncategorized server-side, and transfer legs are not hand-picked here.
-function flattenCategories(
+export function flattenCategories(
   nodes: CategoryNode[],
   depth = 0
 ): { name: string; depth: number }[] {
@@ -64,6 +64,8 @@ export type AccountOption = { id: number; name: string; currency?: string | null
 type Props = {
   editingTx: Tx | null;
   accounts: AccountOption[];
+  /** The category tree, flattened with flattenCategories. */
+  categories: { name: string; depth: number }[];
   onClose: () => void;
   onSaved: () => void;
   /** An edit answered 404: the row is gone (optional; the modal shows its usual error without it). */
@@ -112,6 +114,7 @@ function signedAmount(
 export default function TransactionModal({
   editingTx,
   accounts,
+  categories,
   onClose,
   onSaved,
   onStale,
@@ -151,9 +154,6 @@ export default function TransactionModal({
   const [categorySelection, setCategorySelection] = useState(
     editingTx?.category ?? ""
   );
-  const [categories, setCategories] = useState<
-    { name: string; depth: number }[]
-  >([]);
   const [merchant, setMerchant] = useState(editingTx?.merchant ?? "");
   const [accountId, setAccountId] = useState<string>(
     editingTx?.account_id != null
@@ -186,27 +186,7 @@ export default function TransactionModal({
   // re-rendered and refreshed the closure.
   const addAnotherRef = useRef(false);
 
-  // Fetch existing category names on mount (the modal is conditionally
-  // rendered, so this runs each time it opens). On failure, degrade to an
-  // empty list — (no category) and + New category… remain usable.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const r = await fetch("/api/categories");
-        if (!r.ok) return;
-        const tree: CategoryNode[] = await r.json();
-        if (!cancelled) setCategories(flattenCategories(tree ?? []));
-      } catch {
-        // leave categories empty — field still functional
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Options for the category select, in order: stored names from the fetch,
+  // Options for the category select, in order: stored names from the caller,
   // plus the edit-mode current category if it is not (yet) in the list so
   // opening the edit modal never blanks or mutates the current category.
   const categoryOptions = (() => {
