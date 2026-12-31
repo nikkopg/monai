@@ -505,6 +505,41 @@ def _set_bond_terms(db: Session, holding: Holding, terms: dict) -> None:
     holding.coupon_account_id = acct.id
 
 
+def _funded_legs(db: Session, after: dict, side: str) -> tuple[Transaction, PortfolioEvent]:
+    """The two linked rows of a funded trade, `side` 'buy' or 'sell': the checks, the cash leg, then the event."""
+    scope.require_platform(db, after["platform_id"])  # first: a foreign platform id writes nothing (D-07)
+    _require_liquid_account(db, after["source_account_name"])
+    fee_fields = _fee_fields(side, after)  # refuses before any write
+    ev_ccy = _funded_event_currency(db, after)
+    cash_amount = abs(after["cash_amount"])  # Decimal() happens inside apply_add_transaction
+    if side == "buy":
+        cash_amount = -cash_amount  # a buy DEBITS the account, a sell CREDITS it
+    tx = apply_add_transaction(db, {
+        "account": after["source_account_name"],
+        "amount": cash_amount,
+        "currency": after.get("cash_currency"),
+        "category": "Investment",
+        "is_transfer": True,
+        "date": after.get("date"),
+        "notes": after.get("notes"),
+    })
+    ev = apply_add_portfolio_event(db, {
+        "ticker": after["ticker"],
+        "event_type": side,
+        "quantity": after["quantity"],
+        "price": after["price"],
+        "platform_id": after["platform_id"],
+        "currency": ev_ccy,
+        "date": after.get("date"),
+        "asset_type": after.get("asset_type"),
+        **({"bond": after.get("bond")} if side == "buy" else {}),  # only a buy sets coupon terms
+        **fee_fields,
+    })
+    ev.source_account_id = tx.account_id
+    ev.transaction_id = tx.id  # both rows flushed by their primitives
+    return tx, ev
+
+
 def apply_add_funded_buy(db: Session, after: dict) -> dict:
     """Insert a funded 'buy' — cash leg + portfolio event, one commit boundary (XFER-03).
 
@@ -527,34 +562,7 @@ def apply_add_funded_buy(db: Session, after: dict) -> dict:
     stored net (quantity - fee), a cash fee leaves it as entered, and the cash leg
     is never derived from the fee. Does NOT commit.
     """
-    scope.require_platform(db, after["platform_id"])  # first: a foreign platform id writes nothing (D-07)
-    _require_liquid_account(db, after["source_account_name"])
-    fee_fields = _fee_fields("buy", after)  # refuses before any write
-    ev_ccy = _funded_event_currency(db, after)
-    cash_amount = -abs(after["cash_amount"])  # buy DEBITS the source; Decimal() happens inside apply_add_transaction
-    tx = apply_add_transaction(db, {
-        "account": after["source_account_name"],
-        "amount": cash_amount,
-        "currency": after.get("cash_currency"),
-        "category": "Investment",
-        "is_transfer": True,
-        "date": after.get("date"),
-        "notes": after.get("notes"),
-    })
-    ev = apply_add_portfolio_event(db, {
-        "ticker": after["ticker"],
-        "event_type": "buy",
-        "quantity": after["quantity"],
-        "price": after["price"],
-        "platform_id": after["platform_id"],
-        "currency": ev_ccy,
-        "date": after.get("date"),
-        "asset_type": after.get("asset_type"),
-        "bond": after.get("bond"),
-        **fee_fields,
-    })
-    ev.source_account_id = tx.account_id
-    ev.transaction_id = tx.id  # both rows flushed by their primitives
+    tx, ev = _funded_legs(db, after, "buy")
     return {"transaction": tx, "portfolio_event": ev}
 
 
@@ -622,33 +630,7 @@ def apply_add_funded_sell(db: Session, after: dict) -> dict:
     the position (`close_position_if_flat`); the cash leg is kept. A coin fee is stored on
     top of the quantity sold, so the stored quantity is what really left. Does NOT commit.
     """
-    scope.require_platform(db, after["platform_id"])  # first: a foreign platform id writes nothing (D-07)
-    _require_liquid_account(db, after["source_account_name"])
-    fee_fields = _fee_fields("sell", after)  # refuses before any write
-    ev_ccy = _funded_event_currency(db, after)
-    cash_amount = abs(after["cash_amount"])  # sell CREDITS the destination; Decimal() happens inside apply_add_transaction
-    tx = apply_add_transaction(db, {
-        "account": after["source_account_name"],
-        "amount": cash_amount,
-        "currency": after.get("cash_currency"),
-        "category": "Investment",
-        "is_transfer": True,
-        "date": after.get("date"),
-        "notes": after.get("notes"),
-    })
-    ev = apply_add_portfolio_event(db, {
-        "ticker": after["ticker"],
-        "event_type": "sell",
-        "quantity": after["quantity"],
-        "price": after["price"],
-        "platform_id": after["platform_id"],
-        "currency": ev_ccy,
-        "date": after.get("date"),
-        "asset_type": after.get("asset_type"),
-        **fee_fields,
-    })
-    ev.source_account_id = tx.account_id
-    ev.transaction_id = tx.id  # both rows flushed by their primitives
+    tx, ev = _funded_legs(db, after, "sell")
     _refuse_oversell(db, ev)
     # A sell that leaves exactly zero closes the position; ev is deleted then.
     closed = close_position_if_flat(db, after["ticker"], after["platform_id"])

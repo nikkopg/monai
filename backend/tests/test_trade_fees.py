@@ -237,6 +237,25 @@ def test_audit_carries_the_fee_as_a_string_and_fee_less_snapshots_are_unchanged(
     assert "fee" not in _portfolio_event_snapshot(plain) and "fee_kind" not in _portfolio_event_snapshot(plain)
 
 
+def test_funded_trades_audit_the_same_rows_and_fields(client, api_key, zz45):
+    """The cash leg then the event, one audit row each; only a buy's event row names bond terms."""
+    from backend.models import AuditLog
+    usd, plat = zz45.account("usd", "USD"), zz45.platform()
+    zz45.rate(_ISO_DAY)
+    assert _buy(client, api_key, zz45, usd, plat).status_code == 201
+    assert _sell(client, api_key, zz45, usd, plat).status_code == 201
+    event_fields = {"ticker", "event_type", "quantity", "price", "platform_id", "currency", "date", "asset_type"}
+    for ev, leg, kind, amount in zip(_events(zz45, plat), zz45.tx_rows(usd), ("buy", "sell"), (-200, 120)):
+        assert (ev.event_type, ev.transaction_id, ev.source_account_id) == (kind, leg.id, leg.account_id)
+        assert leg.amount == amount and leg.is_transfer and leg.category == "Investment"
+        rows = zz45.db.query(AuditLog).filter(
+            ((AuditLog.entity == "portfolio_event") & (AuditLog.entity_id == ev.id))
+            | ((AuditLog.entity == "transaction") & (AuditLog.entity_id == leg.id))).order_by(AuditLog.id).all()
+        assert [(r.entity, r.operation) for r in rows] == [("transaction", "add"), ("portfolio_event", "add")]
+        assert set(rows[1].after) == event_fields | ({"bond"} if kind == "buy" else set())
+        assert rows[1].after["event_type"] == kind and rows[1].after["currency"] == "USD"
+
+
 # --- edits never apply a fee twice ------------------------------------------------------
 
 
