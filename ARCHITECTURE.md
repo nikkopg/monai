@@ -7,7 +7,7 @@
 | Web app | Next.js (React). Shows monai's sign-in page and passes requests, with the signed-in session, to the backend. The backend key never reaches the browser. | `ui/`, port 3001 |
 | Backend | Python and FastAPI. All the money logic, the chat assistant and the tool server for Claude. | `backend/`, port 8001 |
 | Database | PostgreSQL. Its structure is updated automatically on start (Alembic). | `alembic/`, port 5434 |
-| Assistant | Ollama by default, or Claude or OpenAI, chosen in Settings. | `backend/config.py` |
+| Assistant | Ollama. The model is chosen in Settings. | `backend/config.py` |
 
 Everything listens on `127.0.0.1` only, and each part needs its own secret.
 

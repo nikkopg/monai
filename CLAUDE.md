@@ -54,7 +54,6 @@ data without your say-so.
 - React 18.3.1 — UI rendering (`ui/app/page.tsx`, `ui/app/layout.tsx`)
 - LlamaIndex Core >=0.10.0 — LLM abstraction layer (`backend/query.py`)
 - LlamaIndex Ollama LLM >=0.1.0 — local model integration
-- LlamaIndex Ollama Embeddings >=0.1.0 — local embeddings
 - SQLAlchemy >=2.0.0 — ORM and query builder (`backend/db.py`, `backend/models.py`)
 - psycopg[binary] >=3.1.0 — PostgreSQL driver (psycopg3)
 - pytest >=8.0.0 — test runner
@@ -72,7 +71,6 @@ data without your say-so.
 ## Configuration
 - `DATABASE_URL` — PostgreSQL connection string (default: `postgresql+psycopg://monai:monai@localhost:5434/monai`)
 - `OLLAMA_MODEL` — default `gemma4:31b-cloud`
-- `OLLAMA_EMBED_MODEL` — default `gemma4:31b-cloud`
 - `OLLAMA_BASE_URL` — default `http://localhost:11434`
 - `MONAI_API` — Next.js backend proxy target (default: `http://127.0.0.1:8001`)
 - `ui/tsconfig.json` — TypeScript config
@@ -151,7 +149,7 @@ data without your say-so.
 | Tools (domain) | `backend/tools.py` | 33 parameterized tools in `TOOLS` (18 reads, snapshotted as `READ_TOOL_NAMES`, then 15 confirm-before-write tools); period resolution; answer formatting |
 | Persistence | `backend/db.py`, `backend/models.py` | SQLAlchemy engine/session, ORM models, schema + `date_helpers` view bootstrap |
 | Import | `backend/importer.py` | Wallet CSV parse, currency validation, bulk insert |
-| Config | `backend/config.py` | `DATABASE_URL`; multi-provider LLM setup via `Settings` |
+| Config | `backend/config.py` | `DATABASE_URL`; Ollama LLM setup via `Settings` |
 | Frontend | `ui/app/{cashflow,records,investments,chat,inbox,settings}/`, `ui/app/layout.tsx` | Multi-page Next.js App Router client; `/` redirects to `/cashflow`; `/api/*` proxied to the backend |
 ## The Tool Router (key architectural decision)
 ## Data Flow
