@@ -23,7 +23,7 @@ import { topCategories } from "../periodCard";
 // ---------------------------------------------------------------------------
 
 type CategorySlice = { id: number; name: string; color: string | null; icon: string | null; total: number };
-type CategoryGroup = CategorySlice & { children: CategorySlice[] };
+export type CategoryGroup = CategorySlice & { children: CategorySlice[] };
 
 const RING = 88;
 

@@ -24,7 +24,6 @@ import {
 const acct = (o: Partial<AccountBalance> & Pick<AccountBalance, "id" | "name">): AccountBalance => ({
   type: "liquid",
   current_balance: 0,
-  period_net: 0,
   ...o,
 });
 
