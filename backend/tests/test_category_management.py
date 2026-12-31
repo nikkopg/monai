@@ -1,8 +1,7 @@
 """
-Category management endpoint tests — CASH-06 (rename), CASH-07 (merge),
-and the affected-count read (D-09).
+Category management endpoint tests — CASH-07 (merge) and the affected-count read (D-09).
 
-Reworked for the hierarchy (Phase 11 plan 11-03): rename/merge now operate on
+Reworked for the hierarchy (Phase 11 plan 11-03): merge now operates on
 categories.name + transactions.category_id (D-11), not the legacy free-text
 `category` string column, so these tests seed real Category rows. GET
 /categories's tree shape (id/parent_id/kind/color/effective_color/tx_count,
@@ -10,8 +9,6 @@ categories.name + transactions.category_id (D-11), not the legacy free-text
 not duplicated here.
 
   - GET /categories/{name}/affected-count returns the transaction count
-  - POST /categories/rename edits categories.name (single row); the legacy
-    `category` string on affected transactions is untouched (D-11)
   - POST /categories/merge moves transactions.category_id + deletes the
     source row
   - mutating routes are auth-protected and route through apply_* helpers
@@ -61,14 +58,12 @@ def _make_category(db, name: str):
     return cat
 
 
-def _make_transaction(db, category_id: int, legacy_category: str | None = None) -> int:
+def _make_transaction(db, category_id: int) -> int:
     from backend.models import Transaction
     tx = Transaction(
         date=datetime.datetime(2024, 1, 15, 12, 0, 0),
         amount=-50000,
         currency="IDR",
-        category=legacy_category,
-        raw_category=legacy_category,
         merchant="Cat Test Merchant",
         is_transfer=False,
         category_id=category_id,
@@ -115,47 +110,6 @@ def test_affected_count(client, db_session, authed):
         assert body["affected_count"] == 3
     finally:
         _cleanup(db_session, category_ids=[cat.id], tx_ids=ids)
-
-
-# ---------------------------------------------------------------------------
-# POST /categories/rename — CASH-06
-# ---------------------------------------------------------------------------
-
-def test_rename(client, api_key, db_session):
-    """Rename edits categories.name (single row, D-11); a fixture transaction
-    keeps its category_id AND its legacy `category` string is unchanged."""
-    from backend.models import Category, Transaction
-
-    old = _unique_cat("RenameOld")
-    new = _unique_cat("RenameNew")
-    cat = _make_category(db_session, old)
-    legacy = "legacy-untouched"
-    ids = [_make_transaction(db_session, cat.id, legacy_category=legacy) for _ in range(2)]
-    try:
-        resp = client.post(
-            "/categories/rename",
-            json={"old_name": old, "new_name": new},
-            headers={"MONAI_API_KEY": api_key},
-        )
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["affected_count"] == 2
-        assert body["old_name"] == old and body["new_name"] == new
-
-        db_session.expire_all()
-        assert db_session.get(Category, cat.id).name == new
-        for tx_id in ids:
-            tx = db_session.get(Transaction, tx_id)
-            assert tx.category_id == cat.id
-            assert tx.category == legacy  # D-11: legacy string untouched by rename
-    finally:
-        _cleanup(db_session, category_ids=[cat.id], tx_ids=ids)
-
-
-def test_rename_requires_api_key(client, api_key):
-    """No header (with a configured key present) → 401 (auth-protected route)."""
-    resp = client.post("/categories/rename", json={"old_name": "a", "new_name": "b"})
-    assert resp.status_code == 401
 
 
 # ---------------------------------------------------------------------------

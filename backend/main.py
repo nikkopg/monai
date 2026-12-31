@@ -111,7 +111,6 @@ from backend.schemas import (
     CategoryCreate,
     CategoryMergeRequest,
     CategoryNode,
-    CategoryRenameRequest,
     CategoryUpdate,
     ClosedPositionOut,
     ClosedPositionUpdate,
@@ -1759,18 +1758,6 @@ def category_affected_count(name: str, db: Session = Depends(get_session)):
         or 0
     )
     return AffectedCountResponse(category=name, affected_count=count)
-
-
-@app.post("/categories/rename", dependencies=[Depends(require_api_key), Depends(require_admin)])
-def rename_category(req: CategoryRenameRequest, db: Session = Depends(get_session)):
-    """Rename a category (single-row UPDATE, D-11); ValueError (ambiguous
-    name, missing name, system row, or name collision) -> 422."""
-    try:
-        count = apply_rename_category(db, req.old_name, req.new_name)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
-    return {"old_name": req.old_name, "new_name": req.new_name, "affected_count": count}
 
 
 @app.post("/categories/merge", dependencies=[Depends(require_api_key), Depends(require_admin)])
