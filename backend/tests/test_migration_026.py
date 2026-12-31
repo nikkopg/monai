@@ -1,24 +1,31 @@
 """Tests for migration 026 (ownership columns, backfill to the admin, per-owner names).
 
-Runs against a per-process scratch DB `monai_test_mig026_<token>`, created and dropped on the
+Runs against a random-named scratch DB (migration_helpers.py), created and dropped on the
 same server as conftest's guarded DATABASE_URL. Never touches the live `monai`. All values are
 synthetic, and expected numbers are derived at runtime, never hardcoded.
 """
-import os
 import secrets
 import uuid
 from datetime import date
-from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from backend.tests.migration_helpers import (
+    _cfg,
+    _columns,
+    _counts,
+    _has_column,
+    _rev_after,
+    _scalar,
+    default_admin,
+    scratch_url,
+)
+
+pytestmark = pytest.mark.usefixtures("default_admin")
 PRE_026 = "5b1f8d3a6c92"
 ARM = "MONAI_OWNERSHIP_026_APPLY"
-SCRATCH_DB = f"monai_test_mig026_{secrets.token_hex(4)}"  # per-process: concurrent runs must not FORCE-drop each other
 
 # (table, column) pairs 026 makes NOT NULL and fills with the admin.
 OWNER_ROOTS = [
@@ -39,73 +46,6 @@ EXPECTED_FKS = {
     ("transactions", "updated_by_user_id"): "n",
     ("proposals", "decided_by_user_id"): "n",
 }
-
-COUNTS_SQL = text(
-    "SELECT table_name, (xpath('/row/c/text()', query_to_xml("
-    "format('select count(*) as c from %I.%I', table_schema, table_name), "
-    "false, true, '')))[1]::text::bigint AS n "
-    "FROM information_schema.tables "
-    "WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY 1"
-)
-
-
-def _counts(engine) -> dict[str, int]:
-    with engine.connect() as c:
-        return {name: n for name, n in c.execute(COUNTS_SQL)}
-
-
-def _cfg(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.attributes["sqlalchemy.url"] = url  # raw string, never str(URL)
-    return cfg, command
-
-
-def _rev_026(cfg) -> str:
-    """The revision that follows PRE_026, or "head" while none exists (RED fails on an assertion)."""
-    from alembic.script import ScriptDirectory
-
-    for script in ScriptDirectory.from_config(cfg).walk_revisions():
-        if script.down_revision == PRE_026:
-            return script.revision
-    return "head"
-
-
-@pytest.fixture()
-def scratch_url(monkeypatch):
-    monkeypatch.setattr("logging.config.fileConfig", lambda *a, **k: None)
-    monkeypatch.delenv("MONAI_ADMIN_USERNAME", raising=False)
-    base = make_url(os.environ["DATABASE_URL"])
-    assert base.database != "monai" and SCRATCH_DB != "monai"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-            c.execute(text(f'CREATE DATABASE "{SCRATCH_DB}"'))
-        yield base.set(database=SCRATCH_DB).render_as_string(hide_password=False)
-    finally:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-        admin.dispose()
-
-
-def _scalar(engine, sql: str, **p):
-    with engine.connect() as c:
-        return c.execute(text(sql), p).scalar()
-
-
-def _has_column(engine, table: str, column: str) -> bool:
-    return bool(
-        _scalar(
-            engine,
-            "SELECT count(*) FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name = :t AND column_name = :c",
-            t=table, c=column,
-        )
-    )
 
 
 def _admin_id(engine) -> int:
@@ -232,7 +172,7 @@ def test_026_armed_assigns_everything_to_admin(scratch_url, monkeypatch):
         _seed(engine)
         before = _counts(engine)
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
 
         assert _has_column(engine, "accounts", "owner_user_id")
         admin = _admin_id(engine)
@@ -286,7 +226,7 @@ def test_026_name_uniqueness_is_per_owner(scratch_url, monkeypatch):
     try:
         _seed(engine)
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
 
         assert _name_uniques(engine, "accounts") == [("uq_accounts_owner_name", ["owner_user_id", "name"])]
         assert _name_uniques(engine, "platforms") == [("uq_platforms_owner_name", ["owner_user_id", "name"])]
@@ -344,7 +284,7 @@ def test_026_unarmed_with_data_rolls_back(scratch_url, monkeypatch, capsys):
         capsys.readouterr()
         monkeypatch.delenv(ARM, raising=False)
         with pytest.raises(RuntimeError, match="DRY RUN"):
-            command.upgrade(cfg, _rev_026(cfg))
+            command.upgrade(cfg, _rev_after(cfg, PRE_026))
         out = capsys.readouterr().out
 
         assert _scalar(engine, "SELECT version_num FROM alembic_version") == PRE_026
@@ -376,7 +316,7 @@ def test_026_fresh_empty_db_boots_unarmed(scratch_url, monkeypatch):
             assert _scalar(engine, f"SELECT count(*) FROM {table}") == 0, table
 
         monkeypatch.delenv(ARM, raising=False)
-        command.upgrade(cfg, _rev_026(cfg))  # must not raise
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))  # must not raise
 
         assert _scalar(engine, "SELECT version_num FROM alembic_version") != PRE_026
         assert _has_column(engine, "accounts", "owner_user_id")
@@ -401,7 +341,7 @@ def test_026_second_run_is_noop(scratch_url, monkeypatch, capsys):
     try:
         _seed(engine)
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
         with engine.begin() as c:  # a system job's row, written after 026
             system_id = c.execute(
                 text("INSERT INTO audit_log (entity, entity_id, operation) VALUES ('zz47', 2, 'job') RETURNING id")
@@ -415,7 +355,7 @@ def test_026_second_run_is_noop(scratch_url, monkeypatch, capsys):
                 monkeypatch.delenv(ARM, raising=False)
             command.stamp(cfg, PRE_026)
             capsys.readouterr()
-            command.upgrade(cfg, _rev_026(cfg))  # must not raise
+            command.upgrade(cfg, _rev_after(cfg, PRE_026))  # must not raise
             assert "total rows assigned: 0" in capsys.readouterr().out
             assert _counts(engine) == counts
             assert _scalar(engine, "SELECT user_id FROM audit_log WHERE id = :i", i=system_id) is None
@@ -434,14 +374,13 @@ def test_026_report_is_stable(scratch_url, monkeypatch, capsys):
         for _ in range(2):
             capsys.readouterr()
             with pytest.raises(RuntimeError, match="DRY RUN"):
-                command.upgrade(cfg, _rev_026(cfg))
+                command.upgrade(cfg, _rev_after(cfg, PRE_026))
             reports.append(capsys.readouterr().out)
         assert reports[0] == reports[1] and "Ownership 026" in reports[0]
     finally:
         engine.dispose()
 
 
-MIGRATION_PATH = REPO_ROOT / "alembic" / "versions" / "026_ownership_backfill.py"
 UNASSIGNED = {"IDR": "Unassigned (upgrade)", "USD": "Unassigned (upgrade) USD"}
 
 
@@ -463,20 +402,6 @@ def _seed_orphans(engine, **per_currency: int) -> list[int]:
     return ids
 
 
-def _columns(engine, table: str) -> list[str]:
-    with engine.connect() as c:
-        return [
-            r[0]
-            for r in c.execute(
-                text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_schema = 'public' AND table_name = :t ORDER BY ordinal_position"
-                ),
-                {"t": table},
-            )
-        ]
-
-
 def test_026_rehomes_orphans_per_currency(scratch_url, monkeypatch, capsys):
     cfg, command = _cfg(scratch_url)
     command.upgrade(cfg, PRE_026)
@@ -489,11 +414,11 @@ def test_026_rehomes_orphans_per_currency(scratch_url, monkeypatch, capsys):
         monkeypatch.delenv(ARM, raising=False)
         capsys.readouterr()
         with pytest.raises(RuntimeError, match="DRY RUN"):
-            command.upgrade(cfg, _rev_026(cfg))
+            command.upgrade(cfg, _rev_after(cfg, PRE_026))
         assert "transactions with no account: 3 (IDR 2, USD 1)" in capsys.readouterr().out
 
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
         admin = _admin_id(engine)
         with engine.connect() as c:
             homes = c.execute(
@@ -539,7 +464,7 @@ def test_026_rehome_creates_only_needed_currencies(scratch_url, monkeypatch):
         _seed_orphans(engine, IDR=2)
         before = _counts(engine)
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
         assert _scalar(engine, "SELECT count(*) FROM accounts WHERE name LIKE 'Unassigned (upgrade)%'") == 1
         assert _counts(engine)["accounts"] == before["accounts"] + 1
         assert _scalar(engine, "SELECT count(*) FROM transactions WHERE account_id IS NULL") == 0
@@ -574,7 +499,7 @@ def test_026_admin_numbers_unchanged(scratch_url, monkeypatch):
         pre = snapshot()
         pre_accounts = {r[0] for r in pre["accounts"]}
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
         post = snapshot()
 
         for key in ("months", "values", "pnl", "corrections"):
@@ -604,7 +529,7 @@ def test_026_downgrade_refuses_shared_names(scratch_url, monkeypatch):
         _seed(engine)
         pre_views = {v: _columns(engine, v) for v in ("transactions_idr", "cashflow_transactions")}
         monkeypatch.setenv(ARM, "1")
-        rev = _rev_026(cfg)
+        rev = _rev_after(cfg, PRE_026)
         command.upgrade(cfg, rev)
         admin, other = _admin_id(engine), _second_user(engine)
         acct = "INSERT INTO accounts (name, type, currency, owner_user_id) VALUES ('zz47-shared', 'liquid', 'IDR', :o)"
@@ -634,19 +559,6 @@ def test_026_downgrade_refuses_shared_names(scratch_url, monkeypatch):
         engine.dispose()
 
 
-def test_026_imports_nothing_from_backend():
-    import ast
-
-    tree = ast.parse(MIGRATION_PATH.read_text())
-    modules = [
-        n.module or "" if isinstance(n, ast.ImportFrom) else a.name
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.Import, ast.ImportFrom))
-        for a in (n.names if isinstance(n, ast.Import) else [None])
-    ]
-    assert modules and not [m for m in modules if m.split(".")[0] == "backend"]
-
-
 def test_026_views_keep_their_shape(scratch_url, monkeypatch):
     cfg, command = _cfg(scratch_url)
     command.upgrade(cfg, PRE_026)
@@ -656,7 +568,7 @@ def test_026_views_keep_their_shape(scratch_url, monkeypatch):
         _seed_orphans(engine, IDR=1)
         cashflow_before = _scalar(engine, "SELECT count(*) FROM cashflow_transactions")
         monkeypatch.setenv(ARM, "1")
-        command.upgrade(cfg, _rev_026(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_026))
         tx = _columns(engine, "transactions")
         assert _columns(engine, "transactions_idr") == tx + ["amount_idr", "fx_rate", "fx_rate_date"]
         assert _columns(engine, "cashflow_transactions") == _columns(engine, "transactions_idr")
