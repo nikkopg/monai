@@ -101,7 +101,6 @@ ALLOW: dict = {
     ("writes.py", "apply_edit_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "apply_delete_portfolio_event"): "id-derived: the event loads through scope.require_portfolio_event and its cash leg is checked visible",
     ("writes.py", "holding_delete_refusal"): "id-derived: the holding was loaded through scope.require_holding by every caller",
-    ("parity_047.py", "*"): "hand-run read-only parity script, all rows, acts as the admin",
     ("convert_platform_to_usd.py", "*"): "hand-run script, all rows, acts as the admin",
     ("backfill_coin_fees.py", "*"): "hand-run script, all rows, acts as the admin",
     ("close_zero_positions.py", "*"): "hand-run script, all rows, acts as the admin",
