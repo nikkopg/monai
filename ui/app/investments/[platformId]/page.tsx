@@ -174,9 +174,13 @@ export default function PlatformDetailPage() {
       `Delete this ${e.event_type} of ${e.ticker} on ${e.date}?` +
       (e.transaction_id != null ? " The linked cash transaction will also be deleted." : "");
     if (!window.confirm(msg)) return;
-    const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
-    if (r.ok) load({ silent: true });
-    else window.alert("Couldn't delete event: " + (await extractDetail(r)));
+    try {
+      const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
+      if (r.ok) load({ silent: true });
+      else window.alert("Couldn't delete event: " + (await extractDetail(r)));
+    } catch (err) {
+      window.alert("Couldn't delete event: " + (err instanceof Error ? err.message : "Network error"));
+    }
   }
 
   async function load(opts?: { silent?: boolean }) {

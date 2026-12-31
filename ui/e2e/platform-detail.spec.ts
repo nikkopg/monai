@@ -262,6 +262,25 @@ test.describe("Event quantity precision", () => {
   });
 });
 
+test.describe("Event delete", () => {
+  test("a network failure shows an error", async ({ page }) => {
+    await mockPlatformDetail(page);
+    await mockPortfolioEvents(page);
+    await page.route("**/api/portfolio-events/501", (route) => route.abort());
+    const alerts: string[] = [];
+    page.on("dialog", async (d) => {
+      if (d.type() === "alert") alerts.push(d.message());
+      await d.accept();
+    });
+    await page.goto("/investments/1");
+    await page.getByRole("button", { name: "Buy & Sell", exact: true }).click();
+    await page.getByRole("button", { name: /^Event options: buy of BTC/ }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await expect.poll(() => alerts.length).toBe(1);
+    expect(alerts[0]).toContain("Couldn't delete event:");
+  });
+});
+
 test.describe("Platform detail states (Component 13)", () => {
   test("a 404 detail response shows 'Platform not found' with the back-link still present", async ({
     page,
