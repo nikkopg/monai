@@ -135,7 +135,7 @@ test.describe("cardState and sentences", () => {
     for (const o of all) {
       expect(stepSuffix(call(o))).not.toContain("Sent to");
       expect(receiptLabel(call(o))).not.toContain("Sent to");
-      expect(announce.terminal(call(o))).not.toContain("Sent to");
+      expect(cardStatus(cardState(call(o)), call(o))).not.toContain("Sent to");
     }
     expect(stepSuffix(call({ approval: "approved", receipt: "confirmed" }))).toBe(" · Sent to zz-notes");
     expect(receiptLabel(call({ approval: "approved", receipt: "confirmed" }))).toBe("Sent to zz-notes");

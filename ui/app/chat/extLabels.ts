@@ -323,5 +323,4 @@ export const announce = {
     return `Approval needed: ${c.server_slug} wants to run ${c.tool}. It is denied automatically in ${n} ${n === 1 ? "minute" : "minutes"}.`;
   },
   oneMinute: (c: ExtCall) => `One minute left to answer ${c.tool} on ${c.server_slug}.`,
-  terminal: (c: ExtCall) => cardStatus(cardState(c), c),
 };
