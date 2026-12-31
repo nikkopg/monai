@@ -247,7 +247,7 @@ function netWorthFixture() {
 
 type HistoryFn = (
   months: string
-) => { status: number; rows: NwRow[]; liquid_drift_estimate?: number; notes?: string[] };
+) => { status: number; rows: NwRow[]; notes?: string[] };
 
 function defaultHistory(months: string): { status: number; rows: NwRow[] } {
   if (months === "12") return { status: 200, rows: today1Y() };
@@ -280,12 +280,9 @@ async function mockPage(page: Page, history: HistoryFn = defaultHistory) {
     const url = new URL(route.request().url());
     const months = url.searchParams.get("months") ?? "";
     requestedMonths.push(months);
-    const { status, rows, liquid_drift_estimate, notes } = history(months);
+    const { status, rows, notes } = history(months);
     if (status === 200) {
-      const body: Record<string, unknown> = { rows, honest_months: [], gap_summary: {} };
-      // Only present when the fixture opts in, so Phase 23 tests keep
-      // receiving exactly today's envelope (no liquid_drift_estimate key).
-      if (liquid_drift_estimate !== undefined) body.liquid_drift_estimate = liquid_drift_estimate;
+      const body: Record<string, unknown> = { rows };
       if (notes !== undefined) body.notes = notes;
       await route.fulfill({
         status,
@@ -537,7 +534,7 @@ test.describe("net worth trend card", () => {
   }) => {
     const requestedMonths = await mockPage(page, (m) =>
       m === "12"
-        ? { status: 200, rows: archival1Y(), liquid_drift_estimate: 8000000 }
+        ? { status: 200, rows: archival1Y() }
         : defaultHistory(m)
     );
     await page.goto("/overview");

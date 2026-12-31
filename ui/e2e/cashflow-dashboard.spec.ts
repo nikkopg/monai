@@ -842,7 +842,7 @@ test.describe("phone width, 375px (261115-msv)", () => {
       liquid: half(60_000_000 + i * 5_000_000), // pii-ok synthetic
       investment: half(40_000_000 + i * 5_000_000), // pii-ok synthetic
     }));
-    await page.route("**/api/cashflow/networth-history**", (route) => route.fulfill({ json: { rows, honest_months: [], gap_summary: {} } }));
+    await page.route("**/api/cashflow/networth-history**", (route) => route.fulfill({ json: { rows } }));
     await page.reload();
     await expect(page.locator(".recharts-cartesian-axis-tick-value").first()).toBeVisible();
     await expect(page.locator(".bone")).toHaveCount(0);
