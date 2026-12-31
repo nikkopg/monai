@@ -99,8 +99,8 @@ export default function PlatformDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("pnl");
-  const [showLogEvent, setShowLogEvent] = useState(false);
-  const [editingEvent, setEditingEvent] = useState<PortfolioEvent | null>(null);
+  // The event dialog: closed, logging a new event, or editing this one.
+  const [eventDialog, setEventDialog] = useState<PortfolioEvent | "new" | null>(null);
   // Per-invocation sequence token (CR-01): one flag per request, never one
   // shared boolean. A stale load() (older platformId, or an in-flight load
   // superseded by an onSaved refetch) fails isStale() and never touches state.
@@ -334,7 +334,7 @@ export default function PlatformDetailPage() {
                 type="button"
                 className="tap44"
                 style={btnDark}
-                onClick={() => setShowLogEvent(true)}
+                onClick={() => setEventDialog("new")}
               >
                 + Log event
               </button>
@@ -570,7 +570,7 @@ export default function PlatformDetailPage() {
                         <RowMenu
                           label={`Event options: ${e.event_type} of ${e.ticker} on ${e.date}`}
                           items={[
-                            { label: "Edit", onSelect: () => setEditingEvent(e) },
+                            { label: "Edit", onSelect: () => setEventDialog(e) },
                             { label: "Delete", destructive: true, onSelect: () => deleteEvent(e) },
                           ]}
                         />
@@ -594,32 +594,7 @@ export default function PlatformDetailPage() {
               />
             ))}
 
-          {editingEvent && (
-            <HoldingModal
-              platforms={
-                platformOptions.length > 0
-                  ? platformOptions
-                  : [{ id: Number(platformId), name: detail.platform_name }]
-              }
-              defaultPlatformId={Number(platformId)}
-              positions={detail.holdings.map((h) => ({
-                ticker: h.ticker,
-                platformId: Number(platformId),
-                currency: h.currency ?? "IDR",
-                quantity: h.quantity,
-              }))}
-              editEvent={{
-                ...editingEvent,
-                // LOAD-BEARING: the PUT quantity is the FILLED quantity; sending the
-                // stored one back would apply a coin fee a second time.
-                quantity: editingEvent.filled_quantity ?? editingEvent.quantity,
-                event_type: editingEvent.event_type as "buy" | "sell" | "dividend",
-              }}
-              onClose={() => setEditingEvent(null)}
-              onSaved={() => load({ silent: true })}
-            />
-          )}
-          {showLogEvent && (
+          {eventDialog && (
             <HoldingModal
               platforms={
                 platformOptions.length > 0
@@ -636,7 +611,18 @@ export default function PlatformDetailPage() {
                 currency: h.currency ?? "IDR",
                 quantity: h.quantity,
               }))}
-              onClose={() => setShowLogEvent(false)}
+              editEvent={
+                eventDialog === "new"
+                  ? undefined
+                  : {
+                      ...eventDialog,
+                      // LOAD-BEARING: the PUT quantity is the FILLED quantity; sending the
+                      // stored one back would apply a coin fee a second time.
+                      quantity: eventDialog.filled_quantity ?? eventDialog.quantity,
+                      event_type: eventDialog.event_type as "buy" | "sell" | "dividend",
+                    }
+              }
+              onClose={() => setEventDialog(null)}
               onSaved={() => load({ silent: true })}
             />
           )}
