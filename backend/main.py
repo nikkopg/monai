@@ -51,7 +51,7 @@ from backend.importer import import_csv_text
 from backend.mcp_writes import _load_refs, duplicate_flags
 from backend.scheduler import refresh_today_snapshot_job
 from backend.models import (
-    Account, AuditLog, Category, ClosedPosition, Holding, Platform, PortfolioEvent, Proposal, Transaction,
+    Account, AuditLog, Category, ClosedPosition, Platform, PortfolioEvent, Proposal, Transaction,
 )
 from backend.net_worth_history import monthly_net_worth_series
 from backend.portfolio import filled_quantity
@@ -80,7 +80,6 @@ from backend.writes import (
     apply_delete_holding,
     apply_delete_platform,
     apply_delete_portfolio_event,
-    apply_delete_transaction,
     apply_delete_transaction_or_pair,
     apply_edit_account,
     apply_edit_category,
@@ -163,7 +162,6 @@ from backend.tools import (
 )
 from backend.settings import (
     get_effective_settings,
-    mask_key,
     upsert_settings,
 )
 
@@ -1805,12 +1803,12 @@ def ollama_models():
 @app.put("/settings", response_model=SettingsOut, dependencies=[Depends(require_api_key), Depends(require_admin)])
 def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     """Partial-update settings (auth-protected). Blank/absent key fields keep the
-    existing stored value (UI-03, UI-04). Re-runs configure_llm() + reset_engine()
-    when an LLM-relevant field changed, so the next chat request uses it."""
+    existing stored value (UI-03, UI-04). Runs reset_engine() when the
+    model changed, so the next chat request rebuilds the LLM with it."""
     # Defer the settings commit so it lands in the same transaction as the
     # audit row below — a crash between the two must not leave a persisted
     # settings change with no audit trail.
-    changed_llm = upsert_settings(db, patch.model_dump(exclude_none=True), commit=False)
+    changed_llm = upsert_settings(db, patch.model_dump(exclude_none=True))
 
     audit_after = patch.model_dump(exclude_none=True)
     db.add(AuditLog(entity="settings", entity_id=None, operation="update",
@@ -1818,9 +1816,7 @@ def write_settings(patch: SettingsUpdate, db: Session = Depends(get_session)):
     db.commit()
 
     if changed_llm:
-        from backend.config import configure_llm
         from backend.query import reset_engine
-        configure_llm(overrides=get_effective_settings(db))
         reset_engine()
 
     return get_effective_settings(db)

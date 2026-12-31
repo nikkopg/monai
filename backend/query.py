@@ -163,10 +163,9 @@ def _today() -> datetime.date:
 def _get_llm():
     global _llm
     if _llm is None:
-        # Rebuild from the effective settings (Settings page over env), as PUT
-        # /settings does; a bare configure_llm() here silently dropped the
-        # override after every reset_engine(), so the attach locality notice
-        # (which reads the same settings) could name a model chat wasn't using.
+        # Build from the effective settings (Settings page over env): with a bare
+        # configure_llm() the attach locality notice (which reads the same
+        # settings) could name a model chat wasn't using.
         from backend.db import get_session_sync
         from backend.settings import get_effective_settings
         with get_session_sync() as db:

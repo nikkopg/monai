@@ -51,16 +51,16 @@ def get_effective_settings(db: Session) -> dict:
     }
 
 
-def upsert_settings(db: Session, patch: dict, commit: bool = True) -> bool:
+def upsert_settings(db: Session, patch: dict) -> bool:
     """Upsert the given key/value patch into app_settings.
 
     Skips any value that is None or an empty string — "keep existing"
     semantics, so callers (e.g. PUT /settings) never accidentally clobber a
     stored value with a blank field. Returns True iff the model was written,
-    signalling the caller should re-run configure_llm() + reset_engine().
+    signalling the caller should run reset_engine().
 
-    Pass commit=False to defer the commit to the caller so the settings write
-    can be transactionally grouped with, e.g., an audit-log row.
+    The caller commits, so the settings write lands in one transaction with its
+    audit-log row.
     """
     changed_llm = False
     for key, value in patch.items():
@@ -75,6 +75,4 @@ def upsert_settings(db: Session, patch: dict, commit: bool = True) -> bool:
         if key == KEY_LLM_MODEL:
             changed_llm = True
 
-    if commit:
-        db.commit()
     return changed_llm
