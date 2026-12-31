@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { card, input, btn, tokens } from "../styles";
+import { card, input, btn, btnText, tokens } from "../styles";
 import { sectionTitle } from "../investments/sectionStyles";
 import { extractDetail } from "../lib/api";
 import RowMenu, { type RowMenuItem } from "../components/RowMenu";
@@ -346,13 +346,7 @@ export default function AccountManager({ accounts, onChanged, people = [], me = 
                     <button
                       type="button"
                       onClick={() => setEditingId(null)}
-                      style={{
-                        background: "transparent",
-                        color: "#716c5f",
-                        border: "none",
-                        fontSize: "var(--fs-xs, 12px)",
-                        cursor: "pointer",
-                      }}
+                      style={{ ...btnText, padding: "1px 6px", fontSize: "var(--fs-xs, 12px)" }}
                     >
                       Cancel
                     </button>
@@ -394,13 +388,7 @@ export default function AccountManager({ accounts, onChanged, people = [], me = 
             <button
               type="button"
               onClick={() => setAdding(false)}
-              style={{
-                background: "transparent",
-                color: "#716c5f",
-                border: "none",
-                fontSize: "var(--fs-xs, 12px)",
-                cursor: "pointer",
-              }}
+              style={{ ...btnText, padding: "1px 6px", fontSize: "var(--fs-xs, 12px)" }}
             >
               Discard new account
             </button>

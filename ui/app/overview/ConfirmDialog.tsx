@@ -4,7 +4,7 @@ import { useId, useRef } from "react";
 import type { ReactNode, RefObject } from "react";
 
 import useDialog from "../components/useDialog";
-import { card, btn, dangerBtn } from "../styles";
+import { card, btn, btnText, dangerBtn } from "../styles";
 
 // ---------------------------------------------------------------------------
 // ConfirmDialog — small reusable modal for destructive confirmations (D-03).
@@ -95,14 +95,7 @@ export default function ConfirmDialog({
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            style={{
-              background: "transparent",
-              color: "#6f6857",
-              border: "none",
-              padding: "8px 16px",
-              fontSize: "var(--fs-body, 14px)",
-              cursor: "pointer",
-            }}
+            style={btnText}
           >
             {cancelLabel}
           </button>

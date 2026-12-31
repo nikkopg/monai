@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Modal from "../components/Modal";
 
-import { tokens, input, btn, label } from "../styles";
+import { tokens, input, btn, btnText, label } from "../styles";
 import { fmtRateCompare, impliedRate } from "../lib/money";
 import { useEcbRate } from "../lib/ecb";
 
@@ -661,14 +661,7 @@ export default function TransactionModal({
           <button
             type="button"
             onClick={onClose}
-            style={{
-              background: "transparent",
-              color: "#9aa0a6",
-              border: "none",
-              padding: "8px 16px",
-              fontSize: "var(--fs-body, 14px)",
-              cursor: "pointer",
-            }}
+            style={btnText}
           >
             Cancel
           </button>

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Modal from "../components/Modal";
 
-import { input, btn, label, tokens } from "../styles";
+import { input, btn, btnText, label, tokens } from "../styles";
 import { extractDetail } from "../lib/api";
 import { fmtAmount } from "../lib/money";
 import type { Account } from "./AccountManager";
@@ -117,14 +117,7 @@ export default function AdjustBalanceModal({ account, onClose, onChanged }: Prop
           <button
             type="button"
             onClick={saving ? undefined : onClose}
-            style={{
-              background: "transparent",
-              color: "#716c5f",
-              border: "none",
-              padding: "8px 16px",
-              fontSize: "var(--fs-body, 14px)",
-              cursor: saving ? "default" : "pointer",
-            }}
+            style={saving ? { ...btnText, cursor: "default" } : btnText}
           >
             Cancel
           </button>
