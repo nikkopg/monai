@@ -15,7 +15,7 @@ import hmac
 import logging
 import re
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
@@ -326,6 +326,17 @@ def _decided_conflict_response(request: Request, exc: DecidedConflict):
     return JSONResponse(exc.body, status_code=409)  # detail stays a string; status and decided_by ride beside it
 
 
+@contextmanager
+def _write(db: Session):
+    """Commit the block's changes; a ValueError (a refused write) rolls back and answers 422."""
+    try:
+        yield
+        db.commit()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(e))
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -368,14 +379,10 @@ def create_account(payload: AccountCreate, db: Session = Depends(get_session)):
     A non-zero opening_balance adds an Adjustment dated today (ONB-01), so it never counts as
     income. Both rows land in one commit: a refusal leaves neither.
     """
-    try:
+    with _write(db):
         acc = apply_add_account(db, payload.model_dump(mode="json", exclude={"opening_balance"}))
         if payload.opening_balance:
             apply_add_balance_adjustment(db, acc.id, payload.opening_balance)
-        db.commit()
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
     db.refresh(acc)
     return acc
 
@@ -385,11 +392,8 @@ def update_account(account_id: int, payload: AccountUpdate, db: Session = Depend
     """Partial-update an account (CASH-05). Only supplied fields change."""
     acc = scope.require_account(db, account_id)
     before = {"id": acc.id, "name": acc.name, "type": acc.type, "currency": acc.currency}
-    try:
+    with _write(db):
         apply_edit_account(db, account_id, payload.model_dump(mode="json", exclude_none=True), before)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(acc)
     return acc
 
@@ -430,12 +434,8 @@ def remove_account_member(account_id: int, user_id: int, db: Session = Depends(g
     A member who left can no longer read the list, so that answer is a bare status."""
     acc = scope.require_account(db, account_id)
     by_owner = acc.owner_user_id == scope.current_user_id()
-    try:
+    with _write(db):
         apply_remove_member(db, account_id, user_id)
-        db.commit()
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
     return _members_out(db, acc) if by_owner else {"status": "left"}
 
 
@@ -490,11 +490,8 @@ def adjust_account_balance(account_id: int, payload: BalanceAdjustmentCreate, db
     Routes through apply_add_balance_adjustment — the delta is computed there
     via a fresh unfiltered SUM(amount), never re-derived here.
     """
-    try:
+    with _write(db):
         tx = apply_add_balance_adjustment(db, account_id, payload.target_balance)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(tx)
     return {"transaction_id": tx.id, "amount": str(tx.amount)}
 
@@ -542,15 +539,10 @@ def delete_account(
                 },
             )
 
-    try:
+    with _write(db):
         reassigned = apply_delete_account(
             db, account_id, before, reassign_to=reassign_to if tx_count > 0 else None
         )
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
-
-    db.commit()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -701,11 +693,8 @@ def create_portfolio_event(payload: PortfolioEventCreate, db: Session = Depends(
             detail="Buys and sells name an Investment liquid account: use POST /portfolio-events/funded-buy "
                    "or /portfolio-events/funded-sell. This route logs dividends only.",
         )
-    try:
+    with _write(db):
         ev = apply_add_portfolio_event(db, payload.model_dump(mode="json"))
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(ev)
     return ev
 
@@ -755,12 +744,8 @@ def delete_portfolio_event(event_id: int, background: BackgroundTasks, db: Sessi
     """Delete a buy/sell/dividend/deposit event (and its linked cash leg); non-deposit deletes recompute the holding."""
     ev = scope.require_portfolio_event(db, event_id)
     before = _portfolio_event_snapshot(ev)
-    try:
+    with _write(db):
         deleted_tx_id = apply_delete_portfolio_event(db, event_id, before)
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
     return {"status": "deleted", "id": event_id, "deleted_transaction_id": deleted_tx_id}
 
@@ -770,11 +755,8 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
     """Direct (non-agent) funded 'buy' — cash leg + portfolio event (CHAT-09/XFER-03)."""
     # LOAD-BEARING: mode="json" gives floats and strings, never a Decimal, which AuditLog's JSON can't hold.
     after = payload.model_dump(mode="json")
-    try:
+    with _write(db):
         result = apply_add_funded_buy(db, after)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(result["transaction"])
     db.refresh(result["portfolio_event"])
     background.add_task(refresh_today_snapshot_job, scope.current_user_id())
@@ -785,11 +767,8 @@ def create_funded_buy(payload: FundedBuyCreate, background: BackgroundTasks, db:
 def create_funded_sell(payload: FundedSellCreate, background: BackgroundTasks, db: Session = Depends(get_session)):
     """Direct (non-agent) funded 'sell' — cash leg + portfolio event (CHAT-09/XFER-03)."""
     after = payload.model_dump(mode="json")  # LOAD-BEARING: no Decimal, see create_funded_buy
-    try:
+    with _write(db):
         result = apply_add_funded_sell(db, after)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(result["transaction"])
     closed = result["closed_position"]
     if closed is None:  # a close deleted the event; there is nothing to refresh
@@ -853,12 +832,8 @@ def update_closed_position(closed_id: int, payload: ClosedPositionUpdate, db: Se
 def delete_closed_position(closed_id: int, db: Session = Depends(get_session)):
     """Delete a closed record; its realized P&L leaves the total. No cash transaction is touched. Audited."""
     rec = scope.require_closed_position(db, closed_id)
-    try:
+    with _write(db):
         apply_delete_closed_position(db, closed_id, _closed_snapshot(rec))
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     return {"status": "deleted", "id": closed_id}
 
 
@@ -926,12 +901,8 @@ def delete_holding(holding_id: int, db: Session = Depends(get_session)):
         "id": holding.id, "ticker": holding.ticker,
         "quantity": str(holding.quantity), "avg_cost": str(holding.avg_cost),
     }
-    try:
+    with _write(db):
         apply_delete_holding(db, holding_id, before)
-        db.commit()
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
     return {"status": "deleted"}
 
 
@@ -990,11 +961,8 @@ def refresh_prices(db: Session = Depends(get_session)):
 def override_price(payload: PriceOverrideRequest, db: Session = Depends(get_session)):
     """Manually set a ticker's price (INV-04, D-11). Positive-price validated at
     the schema boundary (422); writes price_cache source='manual', audited."""
-    try:
+    with _write(db):
         apply_set_price(db, payload.ticker, payload.price)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     return {"status": "ok", "ticker": payload.ticker}
 
 
@@ -1330,12 +1298,8 @@ def networth_history_endpoint(months: int = 72, db: Session = Depends(get_sessio
 def create_transaction(payload: TransactionCreate, db: Session = Depends(get_session)):
     after = payload.model_dump(mode="json")
     after["amount"] = str(payload.amount)  # keep the exact Decimal (json mode gives a float)
-    try:
+    with _write(db):
         tx = apply_add_transaction(db, after)
-        db.commit()
-    except ValueError as e:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(e))
     db.refresh(tx)
     return tx
 
@@ -1346,11 +1310,8 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
     tx = scope.require_transaction(db, tx_id)
     before = _transaction_snapshot(tx)
     after = payload.model_dump(mode="json", exclude_none=True)
-    try:
+    with _write(db):
         apply_edit_transaction(db, tx_id, after, before)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(tx)
     return tx
 
@@ -1360,11 +1321,8 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
     """Delete a transaction (CASH-04)."""
     tx = scope.require_transaction(db, tx_id)
     before = _transaction_snapshot(tx)
-    try:
+    with _write(db):
         deleted_ids = apply_delete_transaction_or_pair(db, tx_id, before)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     return {"status": "deleted", "deleted_ids": deleted_ids}
 
 
@@ -1471,14 +1429,11 @@ def create_transfer(payload: TransferCreate, db: Session = Depends(get_session))
         "currency": payload.currency if payload.to_amount is None else None,
         "date": payload.date, "notes": payload.notes,
     }
-    try:
+    with _write(db):
         leg_a, leg_b = apply_add_transfer(
             db, leg_a_after, leg_b_after,
             to_amount=None if payload.to_amount is None else str(payload.to_amount),
         )
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(leg_a)
     db.refresh(leg_b)
     return {"leg_a_id": leg_a.id, "leg_b_id": leg_b.id, "transfer_pair_id": leg_a.transfer_pair_id}
@@ -1535,11 +1490,8 @@ def list_categories(kind: str | None = None, db: Session = Depends(get_session))
 def create_category(payload: CategoryCreate, db: Session = Depends(get_session)):
     """Create a category (CAT-01). Depth cap + kind/color inheritance
     enforced in apply_add_category; violations surface as 422."""
-    try:
+    with _write(db):
         cat = apply_add_category(db, payload.model_dump(mode="json"))
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(cat)
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
@@ -1560,11 +1512,8 @@ def update_category(category_id: int, payload: CategoryUpdate, db: Session = Dep
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id,
         "kind": cat.kind, "color": cat.color, "icon": cat.icon,
     }
-    try:
+    with _write(db):
         apply_edit_category(db, category_id, payload.model_dump(mode="json", exclude_unset=True), before)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     db.refresh(cat)
     return {
         "id": cat.id, "name": cat.name, "parent_id": cat.parent_id, "kind": cat.kind,
@@ -1630,12 +1579,8 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
         if target is None:
             raise HTTPException(status_code=404, detail=f"Reassign target category {reassign_to} not found")
 
-    try:
+    with _write(db):
         reassigned = apply_delete_category(db, category_id, before, reassign_to=reassign_to)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-
-    db.commit()
     return {"status": "deleted", "reassigned": reassigned}
 
 
@@ -1643,11 +1588,8 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
 def merge_category(req: CategoryMergeRequest, db: Session = Depends(get_session)):
     """Merge one category into another (D-11); ValueError (ambiguous/missing
     name, system row, or source has children) -> 422."""
-    try:
+    with _write(db):
         count = apply_merge_category(db, req.from_name, req.into_name)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    db.commit()
     return {"from_name": req.from_name, "into_name": req.into_name, "affected_count": count}
 
 
