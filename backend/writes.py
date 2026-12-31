@@ -1612,20 +1612,19 @@ def apply_set_price(db: Session, ticker: str, price, source: str = "manual") -> 
 # Categories (CAT-01/CAT-02) — self-referential hierarchy, 3-level depth cap.
 # ---------------------------------------------------------------------------
 
-def _category_depth(db: Session, category_id: int | None) -> int:
-    """1-based depth of an EXISTING category node (root = 1, child = 2, ...).
+def _ancestry(db: Session, category_id: int) -> tuple[int, str | None]:
+    """(1-based depth, root's kind) of a category node: root = 1, child = 2, ...
 
-    Walks the parent_id chain via bound-parameter SELECTs (the tree is tiny
-    — max depth 3 — so no recursive CTE is needed)."""
-    depth = 0
-    current = category_id
+    Every non-root category's kind is forced to its root's (D-03). Walks the
+    parent_id chain (the tree is tiny, max depth 3, so no recursive CTE)."""
+    depth, kind, current = 0, None, category_id
     while current is not None:
-        row = db.execute(text("SELECT parent_id FROM categories WHERE id = :id"), {"id": current}).first()
+        row = db.execute(text("SELECT kind, parent_id FROM categories WHERE id = :id"), {"id": current}).first()
         if row is None:
             break
         depth += 1
-        current = row[0]
-    return depth
+        kind, current = row
+    return depth, kind
 
 
 def _subtree_height(db: Session, category_id: int) -> int:
@@ -1636,19 +1635,6 @@ def _subtree_height(db: Session, category_id: int) -> int:
     if not children:
         return 0
     return 1 + max(_subtree_height(db, c) for c in children)
-
-
-def _root_kind(db: Session, category_id: int) -> str | None:
-    """Walk up the parent chain to the root and return ITS kind (D-03) —
-    every non-root category's kind is forced to inherit its root's."""
-    current = category_id
-    kind = None
-    while current is not None:
-        row = db.execute(text("SELECT kind, parent_id FROM categories WHERE id = :id"), {"id": current}).first()
-        if row is None:
-            break
-        kind, current = row[0], row[1]
-    return kind
 
 
 def _descendant_ids(db: Session, category_id: int) -> list[int]:
@@ -1676,9 +1662,9 @@ def apply_add_category(db: Session, after: dict) -> Category:
         parent = db.get(Category, parent_id)
         if parent is None:
             raise ValueError(f"Parent category {parent_id} not found")
-        if _category_depth(db, parent_id) >= 3:
+        depth, kind = _ancestry(db, parent_id)
+        if depth >= 3:
             raise ValueError("Category depth cap (3 levels) exceeded — cannot add under a level-3 category")
-        kind = _root_kind(db, parent_id)
         color = after.get("color")
     else:
         kind = after.get("kind")
@@ -1742,10 +1728,9 @@ def apply_edit_category(db: Session, cat_id: int, after: dict, before: dict | No
                 raise ValueError(f"Parent category {new_parent_id} not found")
             if new_parent_id in _descendant_ids(db, cat_id):
                 raise ValueError("Cannot re-parent a category under itself or its own descendant")
-            parent_depth = _category_depth(db, new_parent_id)
+            parent_depth, new_kind = _ancestry(db, new_parent_id)
             if parent_depth + 1 + height > 3:
                 raise ValueError("Category depth cap (3 levels) exceeded by this re-parent")
-            new_kind = _root_kind(db, new_parent_id)
         else:
             if 1 + height > 3:
                 raise ValueError("Category depth cap (3 levels) exceeded by this re-parent")
