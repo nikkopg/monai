@@ -22,7 +22,6 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastmcp.utilities.lifespan import combine_lifespans
 from sqlalchemy import desc, func, or_, text
@@ -241,17 +240,6 @@ mcp_app = mcp.http_app(path="/")
 app = FastAPI(
     title="monai", version="0.1.0",
     lifespan=combine_lifespans(lifespan, mcp_app.lifespan),
-)
-
-# Local-only dev frontend
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000", "http://127.0.0.1:3000",
-        "http://localhost:3001", "http://127.0.0.1:3001",
-    ],
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 
