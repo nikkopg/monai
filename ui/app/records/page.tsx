@@ -571,8 +571,12 @@ function RecordsInner() {
   }
 
   function ledgerRowFor(row: LedgerRow) {
-    if (row.kind === "single") {
-      const tx = row.tx;
+    // A transfer leg whose other half is outside the filtered result (RESEARCH A3) is a
+    // normal row with a muted "(transfer)" tag; deleting it still removes the pair.
+    const lone = row.kind === "transfer-pair" && !row.legB && !row.legA.counter_leg_hidden;
+    if (row.kind === "single" || lone) {
+      const tx = row.kind === "single" ? row.tx : row.legA;
+      const title = tx.merchant || tx.category || "Transaction";
       // Someone else's trade cash leg: a fixed label, never the ticker, platform or quantity (D-21).
       const trade = tx.trade_locked ? (tx.trade_kind ? TRADE_LABEL[tx.trade_kind] : "Investment") : null;
       const isIncome = tx.amount >= 0 && !tx.is_transfer;
@@ -584,14 +588,27 @@ function RecordsInner() {
       return (
         <LedgerRowShell
           key={tx.id}
-          name={`${trade ?? (tx.merchant || tx.category || "Transaction")} on ${fmtRowDate(tx.date)}`}
+          name={`${trade ?? title}${lone ? " (transfer)" : ""} on ${fmtRowDate(tx.date)}`}
           tint={tint}
           glyph={(trade ?? (tx.category || tx.merchant || "?")).slice(0, 1).toUpperCase()}
-          primary={trade ?? (tx.merchant || tx.category || "Transaction")}
+          primary={
+            lone ? (
+              <>
+                {title}
+                <span style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted, fontWeight: 400 }}>
+                  {" "}(transfer)
+                </span>
+              </>
+            ) : (
+              trade ?? title
+            )
+          }
           meta={
             trade
               ? `Investment · ${fmtRowDate(tx.date)}${addedBy(tx)}`
-              : `${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}${addedBy(tx)}`
+              : lone
+                ? `${tx.category || "Uncategorized"} · ${fmtRowDate(tx.date)}`
+                : `${(tx.category || "Uncategorized") + (tx.is_transfer ? " · transfer" : "")} · ${fmtRowDate(tx.date)}${addedBy(tx)}`
           }
           locked={lockReason(tx)}
           amountText={fmtAmountSigned(tx.amount, tx.currency)}
@@ -604,7 +621,7 @@ function RecordsInner() {
             setEditingTx(tx);
             setModalOpen(true);
           }}
-          onDelete={() => setDeletingTarget({ kind: "single", tx })}
+          onDelete={() => setDeletingTarget(lone ? { kind: "pair", id: tx.id } : { kind: "single", tx })}
         />
       );
     }
@@ -664,66 +681,25 @@ function RecordsInner() {
     }
 
     // The other leg sits in an account the viewer can't see: fixed wording, no counter account (D-19).
-    if (legA.counter_leg_hidden) {
-      const out = legA.amount < 0;
-      const label = out ? "Transfer to another account" : "Transfer from another account";
-      return (
-        <LedgerRowShell
-          key={legA.id}
-          name={`${label} on ${fmtRowDate(legA.date)}`}
-          tint={tokens.color.tintNeutral}
-          glyph="⇄"
-          primary={label}
-          meta={`Transfer · ${fmtRowDate(legA.date)}${addedBy(legA)}`}
-          amountText={fmtAmountSigned(legA.amount, legA.currency)}
-          {...usdSecondary(legA.currency, legA.amount_idr, legA.fx_rate, legA.fx_rate_date)}
-          amountColor={out ? tokens.color.terracotta : tokens.color.green}
-          checked={false}
-          selectable={selectMode}
-          onToggle={() => {}}
-          onEdit={() => {}}
-          onDelete={() => {}}
-          locked={LOCK_TRANSFER}
-        />
-      );
-    }
-
-    // Degraded case — sibling not present in the filtered result set
-    // (RESEARCH A3). Render as a normal row with a muted "(transfer)" tag;
-    // Edit/Delete still route through the pair-aware locked-modal/confirm
-    // path since this is still one leg of a transfer.
-    const isIncome = legA.amount >= 0 && !legA.is_transfer;
-    const tint = legA.is_transfer
-      ? tokens.color.tintNeutral
-      : isIncome
-      ? tokens.color.tintGreen
-      : tokens.color.tintWarm;
+    const out = legA.amount < 0;
+    const label = out ? "Transfer to another account" : "Transfer from another account";
     return (
       <LedgerRowShell
         key={legA.id}
-        name={`${legA.merchant || legA.category || "Transaction"} (transfer) on ${fmtRowDate(legA.date)}`}
-        tint={tint}
-        glyph={(legA.category || legA.merchant || "?").slice(0, 1).toUpperCase()}
-        primary={
-          <>
-            {legA.merchant || legA.category || "Transaction"}
-            <span style={{ fontSize: "var(--fs-xs, 12px)", color: tokens.color.muted, fontWeight: 400 }}>
-              {" "}(transfer)
-            </span>
-          </>
-        }
-        meta={`${legA.category || "Uncategorized"} · ${fmtRowDate(legA.date)}`}
+        name={`${label} on ${fmtRowDate(legA.date)}`}
+        tint={tokens.color.tintNeutral}
+        glyph="⇄"
+        primary={label}
+        meta={`Transfer · ${fmtRowDate(legA.date)}${addedBy(legA)}`}
         amountText={fmtAmountSigned(legA.amount, legA.currency)}
         {...usdSecondary(legA.currency, legA.amount_idr, legA.fx_rate, legA.fx_rate_date)}
-        amountColor={legA.amount < 0 ? tokens.color.terracotta : tokens.color.green}
-        checked={selectedIds.has(legA.id)}
+        amountColor={out ? tokens.color.terracotta : tokens.color.green}
+        checked={false}
         selectable={selectMode}
-        onToggle={() => toggleSelection([legA.id])}
-        onEdit={() => {
-          setEditingTx(legA);
-          setModalOpen(true);
-        }}
-        onDelete={() => setDeletingTarget({ kind: "pair", id: legA.id })}
+        onToggle={() => {}}
+        onEdit={() => {}}
+        onDelete={() => {}}
+        locked={LOCK_TRANSFER}
       />
     );
   }
