@@ -1,50 +1,17 @@
 """Tests for migration 030 (users.onboarding_state, users.onboarded_at and the D-02 backfill).
 
-Runs against a per-process scratch DB `monai_test_mig030_<token>`, created and dropped on the
+Runs against a random-named scratch DB (migration_helpers.py), created and dropped on the
 same server as conftest's guarded DATABASE_URL. Never touches the live `monai`. All values are
 synthetic.
 """
-import os
-import secrets
-
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 
-from backend.tests.test_migration_027 import _cfg, _scalar
-from backend.tests.test_migration_029 import _column
+from backend.tests.migration_helpers import _cfg, _column, _rev_after, _scalar, default_admin, scratch_url
 
+pytestmark = pytest.mark.usefixtures("default_admin")
 PRE_030 = "c19fe8cfc34a"
-SCRATCH_DB = f"monai_test_mig030_{secrets.token_hex(4)}"  # per-process: concurrent runs must not FORCE-drop each other
 MARKED = "SELECT count(*) FROM users WHERE onboarded_at IS NOT NULL"
-
-
-def _rev_030(cfg) -> str:
-    """The revision that follows PRE_030, or "head" while none exists (RED fails on an assertion)."""
-    from alembic.script import ScriptDirectory
-
-    for script in ScriptDirectory.from_config(cfg).walk_revisions():
-        if script.down_revision == PRE_030:
-            return script.revision
-    return "head"
-
-
-@pytest.fixture()
-def scratch_url(monkeypatch):
-    monkeypatch.setattr("logging.config.fileConfig", lambda *a, **k: None)
-    monkeypatch.delenv("MONAI_ADMIN_USERNAME", raising=False)
-    base = make_url(os.environ["DATABASE_URL"])
-    assert base.database != "monai" and SCRATCH_DB != "monai"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-            c.execute(text(f'CREATE DATABASE "{SCRATCH_DB}"'))
-        yield base.set(database=SCRATCH_DB).render_as_string(hide_password=False)
-    finally:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-        admin.dispose()
 
 
 def _seed(engine) -> dict:
@@ -70,7 +37,7 @@ def test_backfill_marks_only_owners_of_an_account_or_a_platform(scratch_url):
     try:
         assert _column(engine, "users", "onboarding_state") is None and _column(engine, "users", "onboarded_at") is None
         ids = _seed(engine)
-        command.upgrade(cfg, _rev_030(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_030))
 
         assert _column(engine, "users", "onboarding_state") == ("jsonb", "NO")
         assert _column(engine, "users", "onboarded_at") == ("timestamp with time zone", "YES")
@@ -101,7 +68,7 @@ def test_second_run_keeps_the_first_date(scratch_url):
     engine = create_engine(scratch_url)
     try:
         ids = _seed(engine)
-        rev = _rev_030(cfg)
+        rev = _rev_after(cfg, PRE_030)
         command.upgrade(cfg, rev)
         assert _column(engine, "users", "onboarded_at") is not None
         with engine.begin() as c:
@@ -117,7 +84,7 @@ def test_second_run_keeps_the_first_date(scratch_url):
 
 def test_downgrade_removes_both_columns(scratch_url):
     cfg, command = _cfg(scratch_url)
-    command.upgrade(cfg, _rev_030(cfg))
+    command.upgrade(cfg, _rev_after(cfg, PRE_030))
     engine = create_engine(scratch_url)
     try:
         assert _column(engine, "users", "onboarding_state") is not None

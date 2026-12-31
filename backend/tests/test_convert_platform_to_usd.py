@@ -1,6 +1,6 @@
 """Hand-run script converting one platform's open IDR positions to USD (quick 261108-bkz).
 
-Runs only against per-process scratch databases `monai_test_closezero_<token>_conv...`,
+Runs only against per-process scratch databases `monai_test_scratch_conv_<hex>`,
 created and dropped on the same server as conftest's guarded DATABASE_URL. Never touches
 `monai` or `monai_test`. CLI tests run the owner's real command as a subprocess. All values
 are synthetic; no test reaches the network (rates are cached, the in-process adapter is stubbed).

@@ -20,7 +20,6 @@ schema and constraints, which exist on any migrated database:
 """
 
 import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
@@ -33,40 +32,6 @@ from backend.db import engine
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[2] / "alembic" / "versions" / "010_typed_accounts.py"
 )
-REPO_ROOT = MIGRATION_PATH.parents[2]
-
-
-def _ensure_real_alembic_package() -> None:
-    """Bypass this repo's own `alembic/` scaffold directory (env.py +
-    versions/), which shares its top-level name with the pip-installed
-    `alembic` package. pytest's import mode prepends the repo root onto
-    sys.path (neither `backend/` nor `backend/tests/` reaches a directory
-    lacking `__init__.py` until the repo root), so a plain `import alembic`
-    resolves to the local scaffold (no `op` attribute) instead of the real
-    package once test collection has run. Copied verbatim from
-    test_category_migration.py's required workaround (Rule 3 — blocking
-    import issue).
-    """
-    cached = sys.modules.get("alembic")
-    if cached is not None and hasattr(cached, "op"):
-        return
-    if cached is not None:
-        del sys.modules["alembic"]
-    shadow_init = (REPO_ROOT / "alembic" / "__init__.py").resolve()
-    original_path = list(sys.path)
-    try:
-        sys.path = [
-            p for p in sys.path
-            if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-        ]
-        import alembic  # noqa: F401  (populates sys.modules["alembic"] correctly)
-    finally:
-        sys.path = original_path
-    if not hasattr(sys.modules.get("alembic"), "op"):
-        raise ImportError(
-            "could not resolve the installed alembic package (only found this "
-            f"repo's own scaffold at {shadow_init})"
-        )
 
 
 def _load_migration_010():
@@ -76,7 +41,6 @@ def _load_migration_010():
     before the migration file exists — the RED-phase failure (missing file)
     surfaces as a test failure, not a collection error.
     """
-    _ensure_real_alembic_package()
     spec = importlib.util.spec_from_file_location("migration_010", MIGRATION_PATH)
     if spec is None or spec.loader is None:
         raise ImportError(f"could not load migration spec from {MIGRATION_PATH}")

@@ -6,7 +6,6 @@ StubLLM so the real AgentWorkflow event order is exercised. All values are
 synthetic; the DB is monai_test.
 """
 
-import json
 from unittest.mock import MagicMock
 
 import pytest

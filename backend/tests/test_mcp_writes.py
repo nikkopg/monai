@@ -22,30 +22,9 @@ from sqlalchemy import text
 from backend import mcp_writes
 from backend.mcp_writes import TxnRow
 from backend.tests.test_mcp import _mcp_session, _sse_json, _tools_call, _tools_list
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
 
 D = datetime.date(2026, 1, 10)
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 @pytest.fixture()
@@ -595,7 +574,7 @@ def test_wrappers_are_not_registered_as_agent_tools_and_have_fixed_params():
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _clean_cap_rows(db_available):
+def _clean_cap_rows():
     """The hourly cap counts audit rows, so no test may inherit another's failures (Pitfall 6)."""
     from backend.db import SessionLocal
 

@@ -12,34 +12,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
-
-@pytest.fixture(autouse=True)
-def _signed_in(client, user_session):
-    """Phase 50 D-06: approve, reject and skip-row need a session on top of the approver key."""
-    client.headers.update(user_session)
-    yield
-    client.headers.pop("X-Monai-Session", None)
-
-
-@pytest.fixture(scope="module")
-def db_available():
-    from backend.db import engine
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-    return True
-
-
-@pytest.fixture()
-def db_session(db_available):
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+# approve, reject and skip-row need a session on top of the approver key
+pytestmark = pytest.mark.usefixtures("signed_in")
 
 
 _PAYLOAD = {"operation": "add_transaction", "rows": []}
@@ -232,7 +206,7 @@ REJECT_SCOPE_MSG = "Rejecting a non-chat proposal requires the approver key"
 
 
 @pytest.fixture()
-def seed(db_available):
+def seed():
     from backend.db import SessionLocal
     from backend.models import Proposal
 
@@ -287,7 +261,7 @@ def _appr(approver_key):
     return {"MONAI_APPROVER_KEY": approver_key}
 
 
-def test_legacy_pending_chat_proposal_confirms_by_token(client, api_key, db_available):
+def test_legacy_pending_chat_proposal_confirms_by_token(client, api_key):
     from backend.db import SessionLocal
 
     pid, token = str(uuid.uuid4()), secrets.token_urlsafe(32)

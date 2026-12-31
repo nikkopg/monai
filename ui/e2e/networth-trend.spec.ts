@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
+import { plainCategories, summaryFixture } from "./summary-fixture";
+
 // ---------------------------------------------------------------------------
 // Phase 23 Plan 02 — net worth trend card render + gap/range/split/hover/error
 // coverage.
@@ -231,32 +233,6 @@ function archival1Y(): NwRow[] {
   ];
 }
 
-// summaryFixture, copied from cashflow-dashboard.spec.ts — the new card only
-// renders inside page.tsx's summary-gated fragment.
-function summaryFixture(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
-    totals: { income: 5_000_000, expense: 2_000_000, net: 3_000_000 },
-    by_category: [
-      { id: 1, name: "Food & Drinks", color: null, icon: null, total: 1_200_000, children: [] }, // pii-ok synthetic
-      { id: 2, name: "Transport", color: null, icon: null, total: 500_000, children: [] }, // pii-ok synthetic
-      { id: 3, name: "Shopping", color: null, icon: null, total: 300_000, children: [] }, // pii-ok synthetic
-    ],
-    accounts: [
-      { id: 1, name: "Cash", current_balance: 4_000_000, period_net: 1_500_000 },
-      { id: 2, name: "Bank", current_balance: 8_000_000, period_net: 1_500_000 },
-    ],
-    trend: [
-      { month: "2026-02", income: 4_000_000, expense: 2_000_000, net: 2_000_000 },
-      { month: "2026-03", income: 4_500_000, expense: 2_200_000, net: 2_300_000 },
-      { month: "2026-04", income: 4_800_000, expense: 2_100_000, net: 2_700_000 },
-      { month: "2026-05", income: 5_100_000, expense: 1_900_000, net: 3_200_000 },
-      { month: "2026-06", income: 4_900_000, expense: 2_050_000, net: 2_850_000 },
-      { month: "2026-07", income: 5_000_000, expense: 2_000_000, net: 3_000_000 },
-    ],
-    ...overrides,
-  };
-}
-
 function netWorthFixture() {
   return {
     total: 110345678,
@@ -271,7 +247,7 @@ function netWorthFixture() {
 
 type HistoryFn = (
   months: string
-) => { status: number; rows: NwRow[]; liquid_drift_estimate?: number; notes?: string[] };
+) => { status: number; rows: NwRow[]; notes?: string[] };
 
 function defaultHistory(months: string): { status: number; rows: NwRow[] } {
   if (months === "12") return { status: 200, rows: today1Y() };
@@ -283,11 +259,12 @@ function defaultHistory(months: string): { status: number; rows: NwRow[] } {
 async function mockPage(page: Page, history: HistoryFn = defaultHistory) {
   const requestedMonths: string[] = [];
 
+  // The card only renders inside page.tsx's summary-gated fragment.
   await page.route("**/api/cashflow/summary**", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify(summaryFixture()),
+      body: JSON.stringify(summaryFixture({ by_category: plainCategories })),
     });
   });
 
@@ -303,12 +280,9 @@ async function mockPage(page: Page, history: HistoryFn = defaultHistory) {
     const url = new URL(route.request().url());
     const months = url.searchParams.get("months") ?? "";
     requestedMonths.push(months);
-    const { status, rows, liquid_drift_estimate, notes } = history(months);
+    const { status, rows, notes } = history(months);
     if (status === 200) {
-      const body: Record<string, unknown> = { rows, honest_months: [], gap_summary: {} };
-      // Only present when the fixture opts in, so Phase 23 tests keep
-      // receiving exactly today's envelope (no liquid_drift_estimate key).
-      if (liquid_drift_estimate !== undefined) body.liquid_drift_estimate = liquid_drift_estimate;
+      const body: Record<string, unknown> = { rows };
       if (notes !== undefined) body.notes = notes;
       await route.fulfill({
         status,
@@ -560,7 +534,7 @@ test.describe("net worth trend card", () => {
   }) => {
     const requestedMonths = await mockPage(page, (m) =>
       m === "12"
-        ? { status: 200, rows: archival1Y(), liquid_drift_estimate: 8000000 }
+        ? { status: 200, rows: archival1Y() }
         : defaultHistory(m)
     );
     await page.goto("/overview");

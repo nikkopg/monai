@@ -16,9 +16,6 @@ All tests use the test Postgres via the shared `client`/`api_key` fixtures
 where the call-count invariant is asserted.
 """
 
-import pytest
-
-
 # ---------------------------------------------------------------------------
 # GET /settings — defaults, masked-only shape
 # ---------------------------------------------------------------------------

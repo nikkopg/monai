@@ -143,7 +143,6 @@ RANGE = {"period": "custom", "start_date": "1995-06-09", "end_date": "1995-06-12
 SPEND = Decimal("50000.00") + Decimal("12.50") * RATE_FRI + Decimal("10.00") * RATE_FRI
 INCOME = Decimal("100000.00") + Decimal("5.00") * RATE_MON
 NET = INCOME - SPEND
-NATIVE_SUM = Decimal("50000.00") + Decimal("12.50") + Decimal("10.00")  # dollars read as rupiah
 
 
 def _stub_fx(monkeypatch, live=None, ranges=None):

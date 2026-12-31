@@ -258,13 +258,6 @@ def seeded():
     from sqlalchemy import text
     from backend.db import engine
 
-    try:
-        with engine.connect() as c:
-            c.execute(text("SELECT 1"))
-    except Exception as e:
-        pytest.skip(f"Postgres not available: {e}")
-        return
-
     tag = uuid.uuid4().hex[:8]
     ticker = f"ZZR{tag[:6].upper()}"
     plat = f"zzrec {tag} platform"

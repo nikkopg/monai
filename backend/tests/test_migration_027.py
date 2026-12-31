@@ -1,67 +1,20 @@
 """Tests for migration 027 (the account_members triggers: liquid accounts only, never the owner).
 
-Runs against a per-process scratch DB `monai_test_mig027_<token>`, created and dropped on the
+Runs against a random-named scratch DB (migration_helpers.py), created and dropped on the
 same server as conftest's guarded DATABASE_URL. Never touches the live `monai`. All values are
 synthetic.
 """
-import os
-import secrets
-from pathlib import Path
-
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from backend.tests.migration_helpers import _cfg, _rev_after, _scalar, default_admin, scratch_url
+
+pytestmark = pytest.mark.usefixtures("default_admin")
 PRE_027 = "a78c8bde2f26"
-SCRATCH_DB = f"monai_test_mig027_{secrets.token_hex(4)}"  # per-process: concurrent runs must not FORCE-drop each other
 CHECK_VIOLATION = "23514"  # SQLSTATE of ERRCODE 'check_violation'
 TRIGGERS = ("trg_account_members_guard", "trg_accounts_member_guard")
 FUNCTIONS = ("account_members_guard", "accounts_member_guard")
-
-
-def _cfg(url: str):
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
-    cfg.attributes["sqlalchemy.url"] = url  # raw string, never str(URL)
-    return cfg, command
-
-
-def _rev_027(cfg) -> str:
-    """The revision that follows PRE_027, or "head" while none exists (RED fails on an assertion)."""
-    from alembic.script import ScriptDirectory
-
-    for script in ScriptDirectory.from_config(cfg).walk_revisions():
-        if script.down_revision == PRE_027:
-            return script.revision
-    return "head"
-
-
-@pytest.fixture()
-def scratch_url(monkeypatch):
-    monkeypatch.setattr("logging.config.fileConfig", lambda *a, **k: None)
-    monkeypatch.delenv("MONAI_ADMIN_USERNAME", raising=False)
-    base = make_url(os.environ["DATABASE_URL"])
-    assert base.database != "monai" and SCRATCH_DB != "monai"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-            c.execute(text(f'CREATE DATABASE "{SCRATCH_DB}"'))
-        yield base.set(database=SCRATCH_DB).render_as_string(hide_password=False)
-    finally:
-        with admin.connect() as c:
-            c.execute(text(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)'))
-        admin.dispose()
-
-
-def _scalar(engine, sql: str, **p):
-    with engine.connect() as c:
-        return c.execute(text(sql), p).scalar()
 
 
 def _names(engine, table: str, column: str, names) -> int:
@@ -97,7 +50,7 @@ def test_membership_refused_on_investment_and_for_the_owner(scratch_url):
     engine = create_engine(scratch_url)
     try:
         s = _seed(engine)
-        command.upgrade(cfg, _rev_027(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_027))
         _refused(engine, ADD_MEMBER, a=s["invest"], u=s["u2"])
         _refused(engine, ADD_MEMBER, a=s["liquid"], u=s["u1"])
         with engine.begin() as c:
@@ -113,7 +66,7 @@ def test_type_and_owner_change_refused_while_shared_rename_allowed(scratch_url):
     engine = create_engine(scratch_url)
     try:
         s = _seed(engine)
-        command.upgrade(cfg, _rev_027(cfg))
+        command.upgrade(cfg, _rev_after(cfg, PRE_027))
         with engine.begin() as c:
             c.execute(text(ADD_MEMBER), {"a": s["liquid"], "u": s["u2"]})
         _refused(engine, "UPDATE accounts SET type = 'investment' WHERE id = :a", a=s["liquid"])
@@ -133,7 +86,7 @@ def test_rerun_is_a_noop_and_downgrade_removes_both_guards(scratch_url):
     engine = create_engine(scratch_url)
     try:
         s = _seed(engine)
-        rev = _rev_027(cfg)
+        rev = _rev_after(cfg, PRE_027)
         command.upgrade(cfg, rev)
         command.stamp(cfg, PRE_027)  # forget the revision so the SQL itself runs a second time
         command.upgrade(cfg, rev)  # a rerun must not raise or change anything

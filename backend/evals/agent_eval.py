@@ -580,28 +580,11 @@ def _seeded_sum_in(period_name: str) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Fail-fast migrated-DB check. Mirrors conftest.py:88-124's alembic
-# shadow workaround for the HEAD LOOKUP only — never its command.upgrade
-# call. Creates and migrates nothing.
+# Fail-fast migrated-DB check. Creates and migrates nothing.
 # ---------------------------------------------------------------------------
 
 
 def _check_db() -> None:
-    cached = sys.modules.get("alembic")
-    if cached is None or not hasattr(cached, "op"):
-        if cached is not None:
-            del sys.modules["alembic"]
-        shadow_init = (_REPO_ROOT / "alembic" / "__init__.py").resolve()
-        original_path = list(sys.path)
-        try:
-            sys.path = [
-                p for p in sys.path
-                if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-            ]
-            import alembic  # noqa: F401 — repopulates sys.modules["alembic"] correctly
-        finally:
-            sys.path = original_path
-
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     from sqlalchemy import text as sa_text

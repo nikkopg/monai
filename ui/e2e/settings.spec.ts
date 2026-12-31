@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
+import { plainCategories, summaryFixture } from "./summary-fixture";
+
 // ---------------------------------------------------------------------------
 // Settings page render spec. Since 261122-rmp Ollama is the only provider:
 // a Model card (no provider switch, no API Keys card) and Preferences.
@@ -227,8 +229,7 @@ test.describe("AccountManager currency (Phase 44)", () => {
   });
 });
 
-// Category edit and merge (moved here from cashflow-crud.spec.ts when the
-// manager left Cashflow). Synthetic data; every write is fulfilled by the test.
+// Category edit and merge. Synthetic data; every write is fulfilled by the test.
 test.describe("CategoryManager writes", () => {
   const node = (id: number, name: string, tx_count = 0) => ({
     id, name, parent_id: null, kind: "expense", color: null, effective_color: null,
@@ -444,5 +445,43 @@ test.describe("Password card", () => {
     await busy.click({ force: true });
     await page.waitForTimeout(300);
     expect(bodies).toHaveLength(1);
+  });
+});
+
+test.describe("CSV upload", () => {
+  test("uploading a file shows the Parsed/Inserted/Skipped result line", async ({
+    page,
+  }) => {
+    await page.route("**/api/cashflow/summary**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(summaryFixture({ by_category: plainCategories.slice(0, 2) })),
+      });
+    });
+    await page.route("**/api/import", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          parsed: 10,
+          inserted: 8,
+          skipped: 2,
+          currency: "IDR",
+        }),
+      });
+    });
+
+    await page.goto("/settings");
+    await expect(page.getByText("Import CSV", { exact: true })).toBeVisible();
+
+    await page.setInputFiles("input[type='file']", {
+      name: "wallet-export.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("date,amount\n2026-07-01,-25000\n"),
+    });
+    await page.getByRole("button", { name: "Upload CSV" }).click();
+
+    await expect(page.getByText(/Parsed 10.*Inserted 8.*Skipped 2/)).toBeVisible();
   });
 });

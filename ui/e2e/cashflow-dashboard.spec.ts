@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
 import { cspViolations, watchCsp } from "./csp-fixture";
+import { summaryFixture } from "./summary-fixture";
 import { desktopSpot, sizeHistogram, smallText, type DesktopSpot } from "./support/type-scale";
 
 // D-11: these pages run with real chart data under the CSP header; any
@@ -22,40 +23,6 @@ test.afterEach(async ({ page }) => {
 // "must render even if the backend call fails/is absent" approach, but here
 // we assert the populated-data path since that's the behavior under test).
 // ---------------------------------------------------------------------------
-
-function summaryFixture(overrides: Partial<Record<string, unknown>> = {}) {
-  return {
-    totals: { income: 5_000_000, expense: 2_000_000, net: 3_000_000 },
-    by_category: [
-      {
-        id: 1,
-        name: "Food & Drinks",
-        color: "#d8b26a",
-        icon: null,
-        total: 1_200_000, // pii-ok synthetic
-        children: [
-          { id: 11, name: "Groceries", color: "#d8b26a", icon: null, total: 700_000 }, // pii-ok synthetic
-          { id: 12, name: "Restaurants", color: "#d8b26a", icon: null, total: 500_000 }, // pii-ok synthetic
-        ],
-      },
-      { id: 2, name: "Transport", color: "#8fae9c", icon: null, total: 500_000, children: [] }, // pii-ok synthetic
-      { id: 3, name: "Shopping", color: "#b5503f", icon: null, total: 300_000, children: [] }, // pii-ok synthetic
-    ],
-    accounts: [
-      { id: 1, name: "Cash", current_balance: 4_000_000, period_net: 1_500_000 },
-      { id: 2, name: "Bank", current_balance: 8_000_000, period_net: 1_500_000 },
-    ],
-    trend: [
-      { month: "2026-02", income: 4_000_000, expense: 2_000_000, net: 2_000_000 },
-      { month: "2026-03", income: 4_500_000, expense: 2_200_000, net: 2_300_000 },
-      { month: "2026-04", income: 4_800_000, expense: 2_100_000, net: 2_700_000 },
-      { month: "2026-05", income: 5_100_000, expense: 1_900_000, net: 3_200_000 },
-      { month: "2026-06", income: 4_900_000, expense: 2_050_000, net: 2_850_000 },
-      { month: "2026-07", income: 5_000_000, expense: 2_000_000, net: 3_000_000 },
-    ],
-    ...overrides,
-  };
-}
 
 // Records `period` and the "start_date..end_date" of every summary request. A
 // request whose range is in `byRange` gets that body; any other gets `body`.
@@ -875,7 +842,7 @@ test.describe("phone width, 375px (261115-msv)", () => {
       liquid: half(60_000_000 + i * 5_000_000), // pii-ok synthetic
       investment: half(40_000_000 + i * 5_000_000), // pii-ok synthetic
     }));
-    await page.route("**/api/cashflow/networth-history**", (route) => route.fulfill({ json: { rows, honest_months: [], gap_summary: {} } }));
+    await page.route("**/api/cashflow/networth-history**", (route) => route.fulfill({ json: { rows } }));
     await page.reload();
     await expect(page.locator(".recharts-cartesian-axis-tick-value").first()).toBeVisible();
     await expect(page.locator(".bone")).toHaveCount(0);

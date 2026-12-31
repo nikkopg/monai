@@ -26,7 +26,7 @@ from backend.db import SessionLocal
 from backend.models import Account
 from backend.tests import doc_fixtures as fx
 from backend.tests.chat_stubs import GullibleLLM, _collect, _of_type, _payloads, purge_seeded
-from backend.tests.test_write_endpoints import _cleanup_account
+from backend.tests.account_helpers import _cleanup_account
 from backend.tools import READ_TOOL_NAMES, TOOLS
 
 READ_Q = "what is in this file?"

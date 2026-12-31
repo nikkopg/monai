@@ -175,14 +175,6 @@ AUTH: dict = {
 }
 
 
-def _pending(phase: int, reason: str, *routes: str) -> dict:
-    out = {}
-    for r in routes:
-        method, path = r.split(" ", 1)
-        out[(method, path)] = (phase, reason)
-    return out
-
-
 # Empty at Phase 51 sign-off: every route is classified in its final class above.
 PENDING: dict = {}
 

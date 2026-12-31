@@ -17,21 +17,9 @@ deliberate live-ledger tripwire that must not become a seeded test. Both
 are read-only.
 """
 
-import pytest
 from sqlalchemy import text
 
 from backend.db import engine
-
-
-@pytest.fixture()
-def db_session():
-    from backend.db import SessionLocal
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.rollback()
-        db.close()
 
 
 def test_account_classification():
