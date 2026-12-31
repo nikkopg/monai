@@ -248,6 +248,13 @@ export default function PlatformDetailPage() {
   const totalUnrealized =
     detail?.holdings.reduce((a, h) => a + (h.unrealized_pnl ?? 0), 0) ?? 0;
 
+  // Events carry no asset type: use the holding's. One with no holding row left
+  // keeps up to 8 decimals, so nothing is rounded away.
+  const eventAssetType = (ticker: string) => {
+    const h = detail?.holdings.find((x) => x.ticker === ticker);
+    return h ? h.asset_type : "crypto";
+  };
+
   const backLink = (
     <Link
       href="/investments"
@@ -675,7 +682,7 @@ export default function PlatformDetailPage() {
                         color: tokens.color.muted3,
                       }}
                     >
-                      {fmtQty(e.quantity, null)}
+                      {fmtQty(e.quantity, eventAssetType(e.ticker))}
                       {e.fee ? (
                         <span style={{ display: "block", fontSize: "var(--fs-xs, 12px)" }}>
                           {e.fee_kind === "coin"

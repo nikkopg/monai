@@ -236,6 +236,32 @@ test.describe("Event fee line (quick 261108-gdf)", () => {
   });
 });
 
+test.describe("Event quantity precision", () => {
+  test("crypto and holding-less events keep 8 decimals, a stock keeps 2", async ({ page }) => {
+    const base = platformDetailFixture();
+    await mockPlatformDetail(page, {
+      body: {
+        ...base,
+        holdings: [...base.holdings, { ...base.holdings[0], id: 12, ticker: "ZZSTK", asset_type: "stock" }],
+      },
+    });
+    await page.route("**/api/portfolio-events*", (route) =>
+      route.fulfill({
+        json: [
+          { id: 801, date: "2026-07-20", ticker: "BTC", event_type: "buy", quantity: 0.00012345, price: 10 },
+          { id: 802, date: "2026-07-19", ticker: "ZZSTK", event_type: "buy", quantity: 7.12345, price: 10 },
+          { id: 803, date: "2026-07-18", ticker: "ZZGONE", event_type: "buy", quantity: 0.00054321, price: 10 },
+        ],
+      })
+    );
+    await page.goto("/investments/1");
+    await page.getByRole("button", { name: "Buy & Sell", exact: true }).click();
+    await expect(page.getByText("0.00012345", { exact: true })).toBeVisible();
+    await expect(page.getByText("7.12", { exact: true })).toBeVisible();
+    await expect(page.getByText("0.00054321", { exact: true })).toBeVisible();
+  });
+});
+
 test.describe("Platform detail states (Component 13)", () => {
   test("a 404 detail response shows 'Platform not found' with the back-link still present", async ({
     page,
