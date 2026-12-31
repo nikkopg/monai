@@ -356,30 +356,6 @@ class BondTerms(BaseModel):
     coupon_account_id: int
 
 
-class FundedBuyCreate(BaseModel):
-    """Body for POST /portfolio-events/funded-buy (XFER-03)."""
-
-    source_account_name: str
-    platform_id: int = Field(..., description="Required — position identity is (ticker, platform_id)")
-    ticker: str
-    quantity: MoneyDecimal = Field(..., gt=0, description="Units filled; must be positive")
-    price: MoneyDecimal = Field(..., gt=0, description="Price per unit in the event's native currency")
-    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive always debits")
-    cash_currency: str | None = None  # absent: the account's currency; a different value is refused
-    event_currency: str | None = None  # absent: the holding's currency, else the account's (D-02)
-    date: str | None = None
-    notes: str | None = None
-    asset_type: str | None = None
-    fee: MoneyDecimal | None = Field(
-        None, ge=0,
-        description="Optional trade fee: units of the asset for kind 'coin', the position's currency for 'cash'",
-    )
-    fee_kind: Literal["coin", "cash"] | None = Field(
-        None, description="Required with a fee above 0; a cash fee is already inside cash_amount on a buy"
-    )
-    bond: BondTerms | None = None
-
-
 class FundedSellCreate(BaseModel):
     """Body for POST /portfolio-events/funded-sell (XFER-03)."""
 
@@ -388,7 +364,7 @@ class FundedSellCreate(BaseModel):
     ticker: str
     quantity: MoneyDecimal = Field(..., gt=0, description="Units filled; must be positive")
     price: MoneyDecimal = Field(..., gt=0, description="Price per unit in the event's native currency")
-    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive always credits")
+    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive credits it on a sell, debits it on a buy")
     cash_currency: str | None = None  # absent: the account's currency; a different value is refused
     event_currency: str | None = None  # absent: the holding's currency, else the account's (D-02)
     date: str | None = None
@@ -399,8 +375,14 @@ class FundedSellCreate(BaseModel):
         description="Optional trade fee: units of the asset for kind 'coin', the position's currency for 'cash'",
     )
     fee_kind: Literal["coin", "cash"] | None = Field(
-        None, description="Required with a fee above 0; on a sell the cash_amount is net of a cash fee"
+        None, description="Required with a fee above 0; cash_amount includes a cash fee on a buy and is net of it on a sell"
     )
+
+
+class FundedBuyCreate(FundedSellCreate):
+    """Body for POST /portfolio-events/funded-buy (XFER-03): the sell body plus optional bond terms."""
+
+    bond: BondTerms | None = None
 
 
 class BalanceAdjustmentCreate(BaseModel):
@@ -808,43 +790,29 @@ class RowSkipRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Settings (UI-03, UI-04) — locked enums per app_settings design
+# Settings (UI-03, UI-04)
 # ---------------------------------------------------------------------------
-
-_VALID_PRICE_SOURCES = {"coingecko", "yfinance", "manual"}
 
 
 class SettingsOut(BaseModel):
     """Effective settings response — built from a plain dict
     (get_effective_settings), never from an ORM row, so no from_attributes.
 
-    llm_model and price_data_source are None for non-admins (D-18).
+    llm_model is None for non-admins (D-18).
     """
 
     llm_model: str | None
-    base_currency: str
-    price_data_source: str | None
 
 
 class SettingsUpdate(BaseModel):
     """Partial-update body for PUT /settings — all fields Optional.
 
     A None or blank/empty-string value for any field means "keep existing"
-    (enforced server-side in backend.settings.upsert_settings).
+    (enforced server-side in backend.settings.upsert_settings). Unknown fields,
+    such as an old client's base_currency or price_data_source, are ignored.
     """
 
     llm_model: str | None = None
-    base_currency: str | None = None
-    price_data_source: str | None = None
-
-    @field_validator("price_data_source")
-    @classmethod
-    def _validate_price_data_source(cls, v: str | None) -> str | None:
-        if v and v not in _VALID_PRICE_SOURCES:
-            raise ValueError(
-                f"Invalid price_data_source={v!r}. Valid: {sorted(_VALID_PRICE_SOURCES)}"
-            )
-        return v
 
 
 # ── External MCP servers (Phase 41) ─────────────────────────────────────────

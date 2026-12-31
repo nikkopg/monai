@@ -124,7 +124,7 @@ SCOPED_WRITE: dict = {
 GLOBAL: dict = {
     ("GET", "/health"): "liveness, no data",
     ("GET", "/fx/rate"): "shared FX cache (D-20)",
-    ("GET", "/settings"): "open to every user; llm_model and price_data_source are null for non-admins (D-18)",
+    ("GET", "/settings"): "open to every user; llm_model is null for non-admins (D-18)",
     ("GET", "/attachments/locality"): "app setting",
     ("POST", "/prices/refresh"): "system fetch of market prices; writes no user-owned row",
     ("GET", "/users/directory"): "usernames of active users only, no financial data (D-10)",
@@ -383,7 +383,7 @@ def test_admin_only_refuses_anonymous(authed, leak_world, key):
 
 
 def test_settings_masked_for_non_admin(authed, leak_world):
-    """GET /settings is open to every user, but llm_model and price_data_source are JSON null for B (D-18)."""
+    """GET /settings is open to every user, but llm_model is JSON null for B (D-18)."""
     from sqlalchemy import text
 
     from backend import users
@@ -392,14 +392,13 @@ def test_settings_masked_for_non_admin(authed, leak_world):
     r = authed.get("/settings", headers=leak_world.headers["B"])
     assert r.status_code == 200, r.text[:120]
     body = r.json()
-    assert set(body) == {"llm_model", "base_currency", "price_data_source"}
-    assert body["llm_model"] is None and body["price_data_source"] is None
-    assert isinstance(body["base_currency"], str)
+    assert set(body) == {"llm_model"}
+    assert body["llm_model"] is None
 
     raw, _ = users.create_session(users.admin_user_id(), False)
     try:
         full = authed.get("/settings", headers={"X-Monai-Session": raw}).json()
-        assert set(full) == {"llm_model", "base_currency", "price_data_source"}
+        assert set(full) == {"llm_model"}
         assert all(isinstance(v, str) for v in full.values()), full
     finally:
         with engine.begin() as c:
