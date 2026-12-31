@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
-import { tokens, card } from "../../styles";
+import { tokens } from "../../styles";
 import Pills from "../../components/Pills";
 import Skeleton, { DrawLine } from "../../components/Skeleton";
 import HeroChange from "../../components/HeroChange";
@@ -112,17 +112,14 @@ function NetWorthTooltip({
   );
 }
 
-// `hero` draws the chart inside the dark net worth card on Cashflow: `header`
-// (the label and total) sits left of the pills, the chart is shorter and the
-// lines use the on-ink colours. The default is the standalone light card.
+// Drawn inside the dark net worth card on Cashflow: `header` (the label and
+// total) sits left of the pills and the lines use the on-ink colours.
 // `header` gets the range's change line (first to last plotted total) to place
 // under the total; it is null until two months plot.
 export default function NetWorthTrendChart({
-  hero = false,
   header,
 }: {
-  hero?: boolean;
-  header?: (change: React.ReactNode) => React.ReactNode;
+  header: (change: React.ReactNode) => React.ReactNode;
 }) {
   // Hide amounts drops the tooltip, which would show the totals.
   const [hideAmounts] = useHideAmounts();
@@ -167,10 +164,9 @@ export default function NetWorthTrendChart({
       />
     ) : null;
   const newestMonth = rows && rows.length > 0 ? rows[rows.length - 1].month : undefined;
-  const totalStroke = hero ? tokens.color.chipGreenText : tokens.color.ink;
-  const liquidStroke = hero ? tokens.color.chipGreenText : tokens.color.green;
-  const tickFill = hero ? tokens.color.inkTextMuted : tokens.color.muted2;
-  const chartHeight = hero ? 120 : 170;
+  const greenStroke = tokens.color.chipGreenText;
+  const tickFill = tokens.color.inkTextMuted;
+  const chartHeight = 120;
   // Lines draw in like the 6-month chart's, except in a hidden tab (the
   // automated browser pane), where rAF never fires and they would stay blank.
   const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -178,26 +174,23 @@ export default function NetWorthTrendChart({
   return (
     <section
       aria-label="Net worth trend"
-      style={hero ? { display: "flex", flexDirection: "column", height: "100%", containerType: "inline-size", containerName: "hero" } : card}
+      style={{ display: "flex", flexDirection: "column", height: "100%", containerType: "inline-size", containerName: "hero" }}
     >
       <div
-        // Hero: .hero-head puts the pills beside the total, under it in a narrow card (globals.css).
-        className={hero ? "hero-head" : undefined}
+        // .hero-head puts the pills beside the total, under it in a narrow card (globals.css).
+        className="hero-head"
         style={{
           display: "flex",
           justifyContent: "space-between",
-          alignItems: hero ? "flex-start" : "center",
-          // Wrap, so in a narrow card the pills drop below the title instead
-          // of running past the card's edge.
-          flexWrap: hero ? undefined : "wrap",
-          gap: hero ? "10px 16px" : 16,
+          alignItems: "flex-start",
+          gap: "10px 16px",
           marginBottom: 6,
         }}
       >
-        {hero ? header?.(change) : <div style={{ fontSize: "var(--fs-h3, 14px)", fontWeight: 600 }}>Net worth trend</div>}
-        <div className={hero ? "hero-pills" : undefined} style={hero ? undefined : { display: "flex", flexWrap: "wrap", gap: 10 }}>
-          <Pills options={RANGE_OPTIONS} value={range} onChange={setRange} dark={hero} />
-          <Pills options={MODE_OPTIONS} value={mode} onChange={setMode} dark={hero} />
+        {header(change)}
+        <div className="hero-pills">
+          <Pills options={RANGE_OPTIONS} value={range} onChange={setRange} dark />
+          <Pills options={MODE_OPTIONS} value={mode} onChange={setMode} dark />
         </div>
       </div>
 
@@ -216,7 +209,7 @@ export default function NetWorthTrendChart({
               style={{
                 width: 14,
                 height: 2,
-                background: liquidStroke,
+                background: greenStroke,
                 display: "inline-block",
               }}
             />
@@ -241,22 +234,19 @@ export default function NetWorthTrendChart({
           style={{
             fontSize: "var(--fs-xs, 12px)",
             lineHeight: 1.5,
-            color: hero ? "#e6a99c" : tokens.color.terracotta,
+            color: "#e6a99c",
             marginTop: 8,
           }}
         >
           {error}
         </div>
       ) : !rows ? (
-        <Skeleton
-          label="Loading net worth history"
-          style={{ marginTop: hero ? "auto" : 0 }}
-        >
+        <Skeleton label="Loading net worth history" style={{ marginTop: "auto" }}>
           <DrawLine height={chartHeight} />
         </Skeleton>
       ) : (
         <>
-          <div className="nw-chart" style={{ width: "100%", height: chartHeight, marginTop: hero ? "auto" : 0 }}>
+          <div className="nw-chart" style={{ width: "100%", height: chartHeight, marginTop: "auto" }}>
             <ResponsiveContainer>
               <LineChart data={points} margin={{ top: 8, right: 6, left: 6, bottom: 0 }}>
                 <XAxis
@@ -264,18 +254,9 @@ export default function NetWorthTrendChart({
                   tick={{ fill: tickFill, fontSize: 12 }}
                   axisLine={false}
                   tickLine={false}
-                  minTickGap={hero ? 24 : 5}
+                  minTickGap={24}
                 />
-                <YAxis
-                  hide={hero}
-                  domain={hero ? ["auto", "auto"] : undefined}
-                  orientation="right"
-                  tickFormatter={(v: number) => `${Math.round(v / 1_000_000)}M`}
-                  tick={{ fill: tickFill, fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={40}
-                />
+                <YAxis hide domain={["auto", "auto"]} />
                 {!hideAmounts && (
                   <Tooltip
                     filterNull={false}
@@ -289,9 +270,9 @@ export default function NetWorthTrendChart({
                       type="monotone"
                       dataKey="totalMarket"
                       name="Net worth"
-                      stroke={totalStroke}
+                      stroke={greenStroke}
                       strokeWidth={2.4}
-                      dot={{ r: hero ? 2 : 2.5, fill: totalStroke, strokeWidth: 0 }}
+                      dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
                       activeDot={{ r: 3.5 }}
                       connectNulls={false}
                       isAnimationActive={!hidden}
@@ -301,10 +282,10 @@ export default function NetWorthTrendChart({
                         type="monotone"
                         dataKey="totalAtCost"
                         name="Net worth (at cost)"
-                        stroke={totalStroke}
+                        stroke={greenStroke}
                         strokeWidth={2.4}
                         strokeDasharray="5 5"
-                        dot={{ r: hero ? 2 : 2.5, fill: totalStroke, strokeWidth: 0 }}
+                        dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
                         activeDot={{ r: 3.5 }}
                         connectNulls={false}
                         isAnimationActive={!hidden}
@@ -317,9 +298,9 @@ export default function NetWorthTrendChart({
                       type="monotone"
                       dataKey="liquidTotal"
                       name="Liquid"
-                      stroke={liquidStroke}
+                      stroke={greenStroke}
                       strokeWidth={2.4}
-                      dot={{ r: hero ? 2 : 2.5, fill: liquidStroke, strokeWidth: 0 }}
+                      dot={{ r: 2, fill: greenStroke, strokeWidth: 0 }}
                       activeDot={{ r: 3.5 }}
                       connectNulls={false}
                       isAnimationActive={!hidden}
@@ -330,7 +311,7 @@ export default function NetWorthTrendChart({
                       name="Investment"
                       stroke={tokens.color.gold}
                       strokeWidth={2.4}
-                      dot={{ r: hero ? 2 : 2.5, fill: tokens.color.gold, strokeWidth: 0 }}
+                      dot={{ r: 2, fill: tokens.color.gold, strokeWidth: 0 }}
                       activeDot={{ r: 3.5 }}
                       connectNulls={false}
                       isAnimationActive={!hidden}
@@ -343,7 +324,7 @@ export default function NetWorthTrendChart({
                         stroke={tokens.color.gold}
                         strokeWidth={2.4}
                         strokeDasharray="5 5"
-                        dot={{ r: hero ? 2 : 2.5, fill: tokens.color.gold, strokeWidth: 0 }}
+                        dot={{ r: 2, fill: tokens.color.gold, strokeWidth: 0 }}
                         activeDot={{ r: 3.5 }}
                         connectNulls={false}
                         isAnimationActive={!hidden}
@@ -354,7 +335,7 @@ export default function NetWorthTrendChart({
                 {showSeam && (
                   <ReferenceLine
                     x={seam}
-                    stroke={hero ? "rgba(242,239,232,.18)" : tokens.color.border2}
+                    stroke="rgba(242,239,232,.18)"
                     strokeWidth={1}
                     label={{
                       value: "Market value →",
@@ -376,7 +357,7 @@ export default function NetWorthTrendChart({
                   style={{
                     fontSize: "var(--fs-xs, 12px)",
                     lineHeight: 1.5,
-                    color: hero ? tokens.color.inkTextMuted : tokens.color.muted3,
+                    color: tokens.color.inkTextMuted,
                   }}
                 >
                   {n}

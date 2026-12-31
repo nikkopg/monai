@@ -381,7 +381,6 @@ export default function OverviewPage() {
             }}
           >
             <NetWorthTrendChart
-              hero
               header={(change) => (
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "0 0 10px" }}>
