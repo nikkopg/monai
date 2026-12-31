@@ -930,21 +930,6 @@ def _pct(base: float, current: float) -> float | None:
     return round((current - base) / abs(base) * 100, 1)
 
 
-def _rollup_by_top(start, end) -> dict[str, float]:
-    """Spending per TOP-LEVEL category over [start, end), no row limit.
-
-    Same rollup as spending_by_category (_ROLLUP_FROM), so system trees,
-    transfers and NULL-category rows are excluded.
-    """
-    p = scope.uid_params()
-    sql = (
-        "SELECT COALESCE(p2.name, p1.name, c.name) AS top_name, ROUND(SUM(-t.amount_idr), 2) "
-        + _ROLLUP_FROM + _date_clause(start, end, p) + " GROUP BY 1"
-    )
-    with engine.connect() as c:
-        return {r[0]: float(r[1]) for r in c.execute(text(sql), p).fetchall()}
-
-
 def compare_periods(
     period_a: str,
     period_b: str,
@@ -1032,7 +1017,7 @@ def compare_periods(
             m["per_day"] = round(sp / m["days_elapsed"], 2) if m["days_elapsed"] > 0 else None
 
     lim = max(1, min(int(limit), 50))
-    b_cat, c_cat = _rollup_by_top(bs, be), _rollup_by_top(cs, ce)
+    b_cat, c_cat = (dict(_spending_by_category(s, e, None)["rows"]) for s, e in ((bs, be), (cs, ce)))  # no row limit
     rows = []
     for name in b_cat.keys() | c_cat.keys():
         b, c = b_cat.get(name, 0.0), c_cat.get(name, 0.0)
