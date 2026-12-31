@@ -356,30 +356,6 @@ class BondTerms(BaseModel):
     coupon_account_id: int
 
 
-class FundedBuyCreate(BaseModel):
-    """Body for POST /portfolio-events/funded-buy (XFER-03)."""
-
-    source_account_name: str
-    platform_id: int = Field(..., description="Required — position identity is (ticker, platform_id)")
-    ticker: str
-    quantity: MoneyDecimal = Field(..., gt=0, description="Units filled; must be positive")
-    price: MoneyDecimal = Field(..., gt=0, description="Price per unit in the event's native currency")
-    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive always debits")
-    cash_currency: str | None = None  # absent: the account's currency; a different value is refused
-    event_currency: str | None = None  # absent: the holding's currency, else the account's (D-02)
-    date: str | None = None
-    notes: str | None = None
-    asset_type: str | None = None
-    fee: MoneyDecimal | None = Field(
-        None, ge=0,
-        description="Optional trade fee: units of the asset for kind 'coin', the position's currency for 'cash'",
-    )
-    fee_kind: Literal["coin", "cash"] | None = Field(
-        None, description="Required with a fee above 0; a cash fee is already inside cash_amount on a buy"
-    )
-    bond: BondTerms | None = None
-
-
 class FundedSellCreate(BaseModel):
     """Body for POST /portfolio-events/funded-sell (XFER-03)."""
 
@@ -388,7 +364,7 @@ class FundedSellCreate(BaseModel):
     ticker: str
     quantity: MoneyDecimal = Field(..., gt=0, description="Units filled; must be positive")
     price: MoneyDecimal = Field(..., gt=0, description="Price per unit in the event's native currency")
-    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive always credits")
+    cash_amount: MoneyDecimal = Field(..., gt=0, description="Unsigned magnitude; the primitive credits it on a sell, debits it on a buy")
     cash_currency: str | None = None  # absent: the account's currency; a different value is refused
     event_currency: str | None = None  # absent: the holding's currency, else the account's (D-02)
     date: str | None = None
@@ -399,8 +375,14 @@ class FundedSellCreate(BaseModel):
         description="Optional trade fee: units of the asset for kind 'coin', the position's currency for 'cash'",
     )
     fee_kind: Literal["coin", "cash"] | None = Field(
-        None, description="Required with a fee above 0; on a sell the cash_amount is net of a cash fee"
+        None, description="Required with a fee above 0; cash_amount includes a cash fee on a buy and is net of it on a sell"
     )
+
+
+class FundedBuyCreate(FundedSellCreate):
+    """Body for POST /portfolio-events/funded-buy (XFER-03): the sell body plus optional bond terms."""
+
+    bond: BondTerms | None = None
 
 
 class BalanceAdjustmentCreate(BaseModel):
