@@ -4,7 +4,7 @@ import { useState } from "react";
 import Modal from "../components/Modal";
 
 import { input, btn, btnText, label, tokens } from "../styles";
-import { extractDetail } from "../lib/api";
+import { send } from "../lib/api";
 import { fmtAmount } from "../lib/money";
 import type { Account } from "./AccountManager";
 
@@ -47,33 +47,19 @@ export default function AdjustBalanceModal({ account, onClose, onChanged }: Prop
     if (!canSubmit) return;
     setSaving(true);
     setError(null);
-    try {
-      // WR-09: adjust posts to account.id directly. If that account was deleted
-      // between mount and submit, apply_add_balance_adjustment computes a delta
-      // against an empty SUM and writes to an account named "Unknown". Closing
-      // this needs a backend `db.get(Account, id) is None → ValueError` guard
-      // (the T-14-07 pattern) — out of Phase 18's UI-only scope.
-      const r = await fetch(`/api/accounts/${account.id}/adjust-balance`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_balance: parsed }),
-      });
-      if (r.ok) {
-        onChanged();
-        onClose();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save adjustment: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save adjustment: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    } finally {
-      setSaving(false);
+    // WR-09: adjust posts to account.id directly. If that account was deleted
+    // between mount and submit, apply_add_balance_adjustment computes a delta
+    // against an empty SUM and writes to an account named "Unknown". Closing
+    // this needs a backend `db.get(Account, id) is None → ValueError` guard
+    // (the T-14-07 pattern) — out of Phase 18's UI-only scope.
+    const failed = await send(`/api/accounts/${account.id}/adjust-balance`, "POST", { target_balance: parsed });
+    setSaving(false);
+    if (failed !== null) {
+      setError(`Couldn't save adjustment: ${failed}. Nothing was changed.`);
+      return;
     }
+    onChanged();
+    onClose();
   }
 
   return (

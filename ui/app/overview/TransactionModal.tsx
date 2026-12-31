@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Modal from "../components/Modal";
 
 import { tokens, input, btn, btnText, label } from "../styles";
+import { send } from "../lib/api";
 import { fmtRateCompare, impliedRate } from "../lib/money";
 import { useEcbRate } from "../lib/ecb";
 
@@ -274,29 +275,18 @@ export default function TransactionModal({
           date: new Date(date).toISOString(),
           notes: notes || null,
         };
-        const r = await fetch("/api/transactions/transfer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (r.ok) {
-          onSaved();
-          if (addAnotherRef.current) {
-            setAmount("");
-            setToAmount("");
-            setNotes("");
-          } else {
-            onClose();
-          }
+        const failed = await send("/api/transactions/transfer", "POST", body);
+        if (failed !== null) {
+          setError(`Couldn't save transfer: ${failed}. Nothing was changed.`);
+          return;
+        }
+        onSaved();
+        if (addAnotherRef.current) {
+          setAmount("");
+          setToAmount("");
+          setNotes("");
         } else {
-          let detail = `HTTP ${r.status}`;
-          try {
-            const errBody = await r.json();
-            detail = errBody?.detail ?? detail;
-          } catch {
-            // keep the status-based detail
-          }
-          setError(`Couldn't save transfer: ${detail}. Nothing was changed.`);
+          onClose();
         }
         return;
       }
