@@ -33,6 +33,7 @@ Test database:
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -40,6 +41,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine.url import make_url
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+# Same clock as docker-compose.yml. Without it Python and Postgres disagree on today's date for part of each day.
+os.environ["TZ"] = os.environ["PGTZ"] = "Asia/Jakarta"
+time.tzset()
 _DEFAULT_TEST_URL = f"postgresql+psycopg://monai:{quote(os.environ.get('POSTGRES_PASSWORD') or 'monai', safe='')}@localhost:5434/monai_test"
 os.environ.setdefault("DATABASE_URL", _DEFAULT_TEST_URL)
 
