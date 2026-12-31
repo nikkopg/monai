@@ -11,6 +11,7 @@ case) refuses the whole file before anything is written (D-23).
 
 import csv
 import logging
+import math
 from datetime import datetime
 
 from sqlalchemy import text
@@ -88,6 +89,8 @@ def parse_csv(text_content: str, primary_currency: str | None = None) -> tuple[l
 
         try:
             amount = float(row["amount"])
+            if not math.isfinite(amount):  # float() accepts "nan" and "inf"
+                raise ValueError
         except ValueError:
             logger.warning("Skip row, bad amount: %r", row["amount"])
             skipped += 1
