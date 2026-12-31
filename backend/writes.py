@@ -218,6 +218,7 @@ def apply_add_balance_adjustment(
 
 TRADE_LOCKED = "This is part of an investment trade; change it from the investment"
 TRANSFER_LOCKED = "This transfer touches an account you can't change"
+MOVE_OWNER_ONLY = "Only the account's owner can move its transactions to another account"
 
 
 def _refuse_locked_leg(db: Session, tx: Transaction) -> None:
@@ -241,9 +242,9 @@ def apply_edit_transaction(
     """Partial-update an existing transaction. None fields in `after` are left unchanged.
 
     `date` and `account` (a name, never created here) count only when they differ from the row; a
-    trade's cash leg refuses both. A date equal to `before`'s is not a change, so a proposal, whose
-    `after` repeats every field, can't undo a newer date. The audit row's `after` holds only what was
-    applied.
+    trade's cash leg refuses both, and only an account's owner may move records out of it. A date
+    equal to `before`'s is not a change, so a proposal, whose `after` repeats every field, can't undo
+    a newer date. The audit row's `after` holds only what was applied.
 
     Coupon link (261117-rw1): a new amount on a coupon's income leg also sets its dividend
     event to quantity 1 x that amount (refused when not above 0). Funded buy/sell legs are left alone.
@@ -274,6 +275,7 @@ def apply_edit_transaction(
     if (applied or moving) and db.query(PortfolioEvent.id).filter(PortfolioEvent.transaction_id == tx_id).first():
         raise ValueError(TRADE_LOCKED)
     if moving:
+        scope.require_owned_account(db, tx.account_id, MOVE_OWNER_ONLY)
         acc = scope.resolve_writable_account(db, name)
         if acc is None:
             raise ValueError(f"No account is called '{name}'; nothing was saved")

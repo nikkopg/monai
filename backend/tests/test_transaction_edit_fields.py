@@ -56,6 +56,19 @@ def test_edit_moves_the_record_to_another_account(authed, write_world):
     assert last_audit(t) == {"account": target.name, "account_id": target.id}
 
 
+def test_only_the_owner_moves_records_out_of_a_shared_account(authed, write_world):
+    w, t = write_world, tx_id(write_world, "shared")
+    target = row("transactions", t)
+    r = put(authed, w, "B", t, account=w.accts["B_priv"].name, notes="x")
+    assert r.status_code in (403, 422) and "Only the account's owner can move" in r.text, r.text
+    assert row("transactions", t) == target
+    # A member still edits it in place.
+    assert put(authed, w, "B", t, account=w.accts["shared"].name, notes="zz note").status_code == 200
+    r = put(authed, w, "A", t, account=w.accts["A_priv"].name)
+    assert r.status_code == 200, r.text
+    assert row("transactions", t)["account_id"] == w.accts["A_priv"].id
+
+
 def test_unknown_and_hidden_accounts_are_refused_alike(authed, write_world):
     w, t = write_world, tx_id(write_world, "A_priv")
     before, target = counts(), row("transactions", t)
