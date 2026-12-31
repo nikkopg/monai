@@ -179,8 +179,10 @@ test.describe("sign-in page", () => {
     const name = unique("sam");
     await page.goto("/login");
     for (let i = 0; i < 6; i++) await signIn(page, name, "nope-synthetic");
+    await page.waitForURL(/[?&]slow=1/); // a busy dev server can take longer to load the page than expect() waits
     await expect(page.locator(ALERT)).toHaveText(SLOW);
     await signIn(page, "down", "nope-synthetic");
+    await page.waitForURL(/[?&]down=1/);
     await expect(page.locator(ALERT)).toHaveText(DOWN);
   });
 

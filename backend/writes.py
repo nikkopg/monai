@@ -391,7 +391,7 @@ def _require_liquid_account(db: Session, name: str) -> None:
 
 
 def _event_date(after: dict) -> date:
-    return date.fromisoformat(after["date"]) if after.get("date") else datetime.now(timezone.utc).date()
+    return date.fromisoformat(after["date"]) if after.get("date") else fx._jakarta_today()
 
 
 def _funded_event_currency(db: Session, after: dict) -> str:

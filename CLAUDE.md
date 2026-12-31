@@ -12,7 +12,7 @@ This repo is public, but monai runs on its owner's real finances. Keep all of it
 
 **monai**
 
-monai is a self-hosted, single-user personal-finance app with a conversational AI
+monai is a self-hosted, household personal-finance app with a conversational AI
 layer over your own spending and investment data. It imports Wallet (BudgetBakers)
 CSV exports into PostgreSQL and lets you ask questions — and now *act* — in natural
 language. This cycle turns it into a real multi-page app (cashflow, investments,
@@ -29,8 +29,8 @@ data without your say-so.
 - **AI**: LlamaIndex over Ollama, the only provider (Claude/OpenAI removed 2026-11-22) — agentic loop should build on this
 - **Architecture**: Correctness-by-construction — the LLM selects/chains parameterized tools; it never emits SQL
 - **Safety**: All agent writes require explicit user confirmation before applying; validated; audit-logged
-- **Deployment**: Self-hosted via Docker Compose; single-user; local-first / privacy-respecting
-- **Schema**: Every schema change ships as an Alembic migration (`alembic/versions/`, 001–023); `backend/entrypoint.sh` runs `alembic upgrade head` on container start
+- **Deployment**: Self-hosted via Docker Compose; household accounts with per-user sign-in, one of them admin; local-first / privacy-respecting
+- **Schema**: Every schema change ships as an Alembic migration (`alembic/versions/`, numbered from 001); `backend/entrypoint.sh` runs `alembic upgrade head` on container start
 - **Currency**: IDR is the base and reporting currency. From v1.7, liquid accounts may be IDR or USD, and every total converts to IDR before adding up. Investments may span instruments and currencies.
 <!-- GSD:project-end -->
 
@@ -40,7 +40,7 @@ data without your say-so.
 ## Languages
 - Python 3.12 (Docker runtime) / 3.14 (host dev) — backend API and AI query layer (`backend/`)
 - TypeScript 5.6.3 — Next.js frontend (`ui/`)
-- SQL (PostgreSQL dialect) — hand-written query tools and views (`backend/db.py`, `backend/tools.py`)
+- SQL (PostgreSQL dialect) — hand-written query tools (`backend/tools.py`)
 ## Runtime
 - Python: 3.12-slim (Docker), 3.14 (host)
 - Node.js: 20-alpine (Docker), 22.x (host dev)
@@ -50,9 +50,9 @@ data without your say-so.
 ## Frameworks
 - FastAPI >=0.110.0 — REST API server (`backend/main.py`)
 - Uvicorn (standard extras) >=0.27.0 — ASGI server, port 8001
-- Next.js 14.2.15 — React SSR/SPA (`ui/`)
+- Next.js 14.2.35 — React SSR/SPA (`ui/`)
 - React 18.3.1 — UI rendering (`ui/app/page.tsx`, `ui/app/layout.tsx`)
-- LlamaIndex Core >=0.10.0 — LLM abstraction layer (`backend/query.py`)
+- LlamaIndex Core 0.14.25 (pinned) — LLM abstraction layer (`backend/query.py`)
 - LlamaIndex Ollama LLM >=0.1.0 — local model integration
 - SQLAlchemy >=2.0.0 — ORM and query builder (`backend/db.py`, `backend/models.py`)
 - psycopg[binary] >=3.1.0 — PostgreSQL driver (psycopg3)
@@ -61,7 +61,7 @@ data without your say-so.
 - Docker Compose — full stack orchestration (`docker-compose.yml`)
 ## Key Dependencies
 - `fastapi` >=0.110.0 — all API endpoints depend on it
-- `llama-index-core` >=0.10.0 — LLM routing and Settings singleton used across the backend
+- `llama-index-core` ==0.14.25 — LLM routing and Settings singleton used across the backend
 - `sqlalchemy` >=2.0.0 — all DB access uses SQLAlchemy ORM + engine
 - `psycopg[binary]` >=3.1.0 — psycopg3 required for `postgresql+psycopg://` connection strings
 - `python-multipart` >=0.0.9 — required for FastAPI file upload (`POST /import`)
@@ -74,7 +74,7 @@ data without your say-so.
 - `OLLAMA_BASE_URL` — default `http://localhost:11434`
 - `MONAI_API` — Next.js backend proxy target (default: `http://127.0.0.1:8001`)
 - `ui/tsconfig.json` — TypeScript config
-- `ui/next.config.js` — Next.js config with `/api/*` reverse proxy rewrites
+- `ui/next.config.js` — Next.js config: the Content-Security-Policy header (`/api/*` is proxied by `ui/app/api/[...proxy]/route.ts`)
 - `backend/Dockerfile` — Python 3.12-slim, installs `backend/requirements.txt`
 - `ui/Dockerfile` — multi-stage Node 20-alpine build
 ## Platform Requirements
@@ -94,7 +94,7 @@ data without your say-so.
 ## Language & Style
 - Python 3.12+ syntax. Modern type hints used liberally:
 - `snake_case` for functions, variables, modules; `PascalCase` for classes.
-- Leading underscore marks module-private helpers: `_extract_json`,
+- Leading underscore marks module-private helpers
 - Every module opens with a triple-quoted docstring explaining *what it does and
 - Strict TS (`ui/tsconfig.json`), `camelCase` functions/state, `PascalCase`
 - React function components, hooks (`useState`, `useEffect`), `async` handlers.
@@ -106,14 +106,13 @@ data without your say-so.
 ## Error Handling
 - **Domain layer raises `ValueError`** with a descriptive message
 - **API layer translates** exceptions to HTTP: `ValueError → HTTPException(422)`,
-- **AI/query layer never raises to the user** — `ask()` wraps routing and tool
-- `_extract_json` raises `ValueError` for malformed model output (tested).
+- **AI/query layer never raises to the user** — `agent_stream()` turns every failure into a typed `error` event
 ## Patterns
 - **Registry pattern:** `TOOLS = {name: callable}` dict in `backend/tools.py`;
 - **Structured-dict returns:** every tool returns a `dict` with a `"tool"`
 - **Lazy imports inside route handlers** (`backend/main.py`) — e.g.
 - **Parameterized SQL only:** all queries use SQLAlchemy `text()` with bound
-- **`_get_or_create_account` helper** shared between `/transactions` and the
+- **`_get_or_create_account` helper** (`backend/importer.py`) shared by the importer and `backend/writes.py`
 - **Centralized relative dates:** `resolve_period()` + the `PERIODS` tuple are
 ## Logging
 - Standard library `logging`. Module-level loggers via
@@ -145,29 +144,28 @@ data without your say-so.
 |-------|-------|----------------|
 | HTTP / API | `backend/main.py` | Endpoints, dependency injection, error mapping (`ValueError`→422, generic→500) |
 | Schemas (DTO) | `backend/schemas.py` | Pydantic request/response models (`*Create`, `*Out`, `*Request`, `*Response`) |
-| AI query | `backend/query.py` | LLM routes question → `{tool, args}` JSON; executes + formats |
+| AI query | `backend/query.py` | `agent_stream()`: a LlamaIndex agent chains the tools and streams the answer over `POST /query-stream` |
 | Tools (domain) | `backend/tools.py` | 33 parameterized tools in `TOOLS` (18 reads, snapshotted as `READ_TOOL_NAMES`, then 15 confirm-before-write tools); period resolution; answer formatting |
-| Persistence | `backend/db.py`, `backend/models.py` | SQLAlchemy engine/session, ORM models, schema + `date_helpers` view bootstrap |
+| Persistence | `backend/db.py`, `backend/models.py` | SQLAlchemy engine/session, ORM models (Alembic owns the schema) |
 | Import | `backend/importer.py` | Wallet CSV parse, currency validation, bulk insert |
 | Config | `backend/config.py` | `DATABASE_URL`; Ollama LLM setup via `Settings` |
-| Frontend | `ui/app/{cashflow,records,investments,chat,inbox,settings}/`, `ui/app/layout.tsx` | Multi-page Next.js App Router client; `/` redirects to `/cashflow`; `/api/*` proxied to the backend |
+| Frontend | `ui/app/{overview,cashflow,records,investments,chat,inbox,settings}/`, `ui/app/layout.tsx` | Multi-page Next.js App Router client; `/` redirects to `/overview`; `ui/middleware.ts` sends signed-out visitors to `/login`; `/api/*` proxied to the backend |
 ## The Tool Router (key architectural decision)
 ## Data Flow
 ## Key Abstractions
 - **`TOOLS` registry** (`backend/tools.py`) — `dict[str, callable]` mapping tool
 - **Named periods** (`PERIODS` + `resolve_period`) — all relative-date logic is
 - **LlamaIndex `Settings` singleton** — `backend/config.py:configure_llm()` sets
-- **`date_helpers` view** (`backend/db.py`) — Postgres view of relative-date
 ## Entry Points
 - **Backend API:** `backend/main.py:app` (FastAPI). Dev:
-- **Frontend:** `ui/app/page.tsx` (Next.js App Router, `"use client"`). Dev:
+- **Frontend:** `ui/app/layout.tsx` (Next.js App Router); `ui/app/page.tsx` only redirects. Dev:
 - **Containers:** `docker compose up -d --build` → db (:5434), backend (:8001),
 ## State & Caching
 - The LLM client is a module-level singleton (`_llm` in `backend/query.py`).
 - DB sessions are per-request via the `get_session()` FastAPI dependency
 ## Anti-patterns / Notable Deviations
-- **Lazy imports inside handlers** — `from backend.query import ask/reset_engine`
-- **Broad `except Exception`** in `/query` and `ask()` — intentional, to convert
+- **Lazy imports inside handlers** — e.g. `from backend.query import reset_engine`
+- **Broad `except Exception`** in `agent_stream()` — intentional, to convert
 <!-- GSD:architecture-end -->
 
 <!-- GSD:skills-start source:skills/ -->
