@@ -7,7 +7,7 @@
 // order (D-14), so the array order is the plan order.
 
 import { useEffect, useState } from "react";
-import { clearProposalToken, confirmProposal, readProposalToken } from "./ProposalCard";
+import { clearProposalToken, decideProposal, readProposalToken } from "./ProposalCard";
 import type { Proposal } from "./ProposalCard";
 import { btn, tokens } from "../styles";
 
@@ -56,7 +56,7 @@ export default function PlanBar({
     try {
       for (const p of proposals) {
         setRunning(k + 1);
-        const r = await confirmProposal(p.id, p.token ?? readProposalToken(p.id));
+        const r = await decideProposal(p.id, "confirm", p.token ?? readProposalToken(p.id));
         if (!r.ok) {
           onFailed(p.id, r.text);
           setStatus(

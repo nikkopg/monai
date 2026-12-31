@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { tokens, card } from "../styles";
-import Skeleton, { Bone } from "../components/Skeleton";
-import { small, errText, rowBtn, errDetail } from "./mcpShared";
+import ListState from "./ListState";
+import { small, errDetail } from "./mcpShared";
 import { fmtWhen } from "./PeopleCard";
 
 // ---------------------------------------------------------------------------
@@ -51,19 +51,12 @@ export default function ActivityCard({ refreshKey }: { refreshKey: number }) {
         Invites, reset links, deactivations and sharing changes, newest first. Shows the last 100.
       </div>
       <div aria-busy={rows === null && error === null}>
-        {error !== null ? (
-          <div role="alert" style={{ ...errText, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-            <span>{`Couldn't load the activity: ${error}.`}</span>
-            <button type="button" style={rowBtn} className="coarse-tap" onClick={() => void load()}>
-              Try again
-            </button>
-          </div>
-        ) : rows === null ? (
-          <Skeleton label="Loading activity" style={{ display: "grid", gap: 10 }}>
-            <Bone w="70%" h={14} />
-            <Bone w="55%" h={14} />
-            <Bone w="62%" h={14} />
-          </Skeleton>
+        {error !== null || rows === null ? (
+          <ListState
+            error={error === null ? null : `Couldn't load the activity: ${error}.`}
+            label="Loading activity"
+            onRetry={() => void load()}
+          />
         ) : rows.length === 0 ? (
           <div style={small}>Nothing has happened yet. Invites, reset links and sharing changes will show up here.</div>
         ) : (

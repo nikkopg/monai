@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 
+import type { UploadMeta } from "../lib/inbox";
 import { tokens } from "../styles";
 import { cardSentence, cardTrustLine } from "./attachLabels";
 
@@ -10,19 +11,6 @@ import { cardSentence, cardTrustLine } from "./attachLabels";
 // "upload". No Approve, Reject, token, countdown or diff; the owner decides in
 // the Inbox. A decided proposal drops the link (no dead "Review").
 // ---------------------------------------------------------------------------
-
-export type UploadMeta = {
-  id: string;
-  filename: string;
-  kind: string;
-  row_count: number;
-  invariant: string | null;
-  opening?: string | null;
-  closing?: string | null;
-  llm_read: boolean;
-  flagged_count: number;
-  assumptions?: string[];
-};
 
 export default function UploadCard({
   proposal,
@@ -33,7 +21,7 @@ export default function UploadCard({
 }) {
   const meta = proposal.payload?.attachment;
   if (!meta) return null;
-  const s = cardSentence(meta.row_count, meta.flagged_count, status);
+  const s = cardSentence(meta.row_count, meta.flagged_count ?? 0, status);
   const trust = cardTrustLine(status, meta);
   const sentenceId = `${proposal.id}-sentence`;
   return (

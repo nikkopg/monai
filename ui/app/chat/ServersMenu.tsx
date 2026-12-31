@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { extractDetail } from "../lib/api";
 import { tokens } from "../styles";
 
 // ---------------------------------------------------------------------------
@@ -87,9 +88,7 @@ export default function ServersMenu({
         onChange(next);
         setStatus("Servers for this chat updated.");
       } else {
-        const d = await r.json().catch(() => ({}));
-        const detail = typeof d?.detail === "string" ? d.detail : `HTTP ${r.status}`;
-        setStatus(`Couldn't update servers: ${detail}. Your previous choice is unchanged.`);
+        setStatus(`Couldn't update servers: ${await extractDetail(r)}. Your previous choice is unchanged.`);
       }
     } catch {
       setStatus("Couldn't update servers: Network error. Your previous choice is unchanged.");

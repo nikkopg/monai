@@ -40,7 +40,7 @@ export type UploadMeta = {
   filename: string;
   kind: string;
   row_count: number;
-  invariant: string;
+  invariant: string | null;
   opening?: string | null;
   closing?: string | null;
   llm_read: boolean;
@@ -164,6 +164,8 @@ export function approveLabel(operation: string, rows: ProposalRow[]): string {
   return operation === "add_transaction" && k >= 1 ? `${base}, ${k} skipped` : base;
 }
 
+const enGbList = new Intl.ListFormat("en-GB"); // "A, B and C"
+
 const accountOf = (r: ProposalRow): string | null => {
   const a = r.after?.account;
   return typeof a === "string" && a !== "" ? a : null;
@@ -188,12 +190,8 @@ export function cardTitle(operation: string, rows: ProposalRow[]): string {
     if (a && !accounts.includes(a)) accounts.push(a);
   }
   if (accounts.length === 0) return base;
-  if (accounts.length === 1) return `${base} to ${accounts[0]}`;
-  if (accounts.length === 2) return `${base} to ${accounts[0]} and ${accounts[1]}`;
-  if (accounts.length === 3) {
-    return `${base} to ${accounts[0]}, ${accounts[1]} and ${accounts[2]}`;
-  }
-  return `${base} to ${accounts.slice(0, 3).join(", ")} and ${accounts.length - 3} more`;
+  const more = accounts.length - 3;
+  return `${base} to ${enGbList.format([...accounts.slice(0, 3), ...(more > 0 ? [`${more} more`] : [])])}`;
 }
 
 /** Footer shown on an approved card. */

@@ -2,8 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { tokens, card, btn, btnGhost } from "../styles";
-import Skeleton, { Bone } from "../components/Skeleton";
+import { send } from "../lib/api";
+import { tokens, card, btn } from "../styles";
+import ListState from "./ListState";
+import {
+  blockLabel,
+  body14,
+  chipBase,
+  chipNeutral,
+  chipWarm,
+  errDetail,
+  errText,
+  panelBox,
+  panelHeading,
+  pre as preBase,
+  putJson,
+  rowBtn,
+  small,
+} from "./mcpShared";
 
 // ---------------------------------------------------------------------------
 // Settings "Skills" card (phase 40, plan 02; contract: 40-UI-SPEC.md).
@@ -34,70 +50,16 @@ type SkillDetail = {
 const STALE =
   "This skill changed after you opened it. The text below is the new version. Read it, then enable it again.";
 
-const body14: React.CSSProperties = { fontSize: "var(--fs-body, 14px)", lineHeight: 1.5 };
-const small: React.CSSProperties = { ...body14, color: tokens.color.muted3 };
-const errText: React.CSSProperties = { ...body14, color: tokens.color.terracottaText };
-const blockLabel: React.CSSProperties = {
-  fontSize: "var(--fs-xs, 12px)",
-  fontWeight: 600,
-  lineHeight: 1.5,
-  color: tokens.color.muted3,
-  overflowWrap: "anywhere",
-};
-const rowBtn: React.CSSProperties = {
-  ...btnGhost,
-  padding: "8px 16px",
-  minHeight: 36,
-  lineHeight: 1.5,
-};
-const pre: React.CSSProperties = {
-  ...body14,
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-  color: tokens.color.ink,
-  background: tokens.color.inputBg,
-  border: `1px solid ${tokens.color.border2}`,
-  borderRadius: tokens.radius.sm,
-  padding: "8px 16px",
-  margin: 0,
-  whiteSpace: "pre-wrap",
-  overflowWrap: "anywhere",
-  maxHeight: 320,
-  overflow: "auto",
-};
-const chipBase: React.CSSProperties = {
-  display: "inline-block",
-  fontSize: "var(--fs-xs, 12px)",
-  fontWeight: 600,
-  lineHeight: 1.5,
-  borderRadius: tokens.radius.pill,
-  padding: "4px 8px",
-  color: tokens.color.ink,
-};
-
-/** `detail` string from an error body, else `HTTP {status}` (putSettings pattern). */
-async function errDetail(r: Response): Promise<string> {
-  try {
-    const b = await r.json();
-    if (typeof b?.detail === "string") return b.detail;
-  } catch {
-    // keep the status-based detail
-  }
-  return `HTTP ${r.status}`;
-}
+const pre: React.CSSProperties = { ...preBase, maxHeight: 320 };
 
 const url = (name: string) => `/api/skills/${encodeURIComponent(name)}`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function chip(s: SkillRow): { text: string; style: React.CSSProperties } {
-  if (!s.valid)
-    return { text: "Invalid", style: { background: tokens.color.tintWarm, border: `1px solid ${tokens.color.border2}` } };
-  if (!s.enabled) return { text: "Off", style: { background: tokens.color.tintNeutral, color: tokens.color.muted3 } };
-  if (s.changed)
-    return {
-      text: "Changed since enabled",
-      style: { background: tokens.color.tintWarm, border: `1px solid ${tokens.color.border2}` },
-    };
-  return { text: "On", style: { background: tokens.color.tintGreen } };
+  if (!s.valid) return { text: "Invalid", style: chipWarm };
+  if (!s.enabled) return { text: "Off", style: chipNeutral };
+  if (s.changed) return { text: "Changed since enabled", style: chipWarm };
+  return { text: "On", style: { ...chipBase, background: tokens.color.tintGreen } };
 }
 
 export default function SkillsCard() {
@@ -215,11 +177,7 @@ export default function SkillsCard() {
     let r: Response | null = null;
     let detailMsg = "Network error";
     try {
-      r = await fetch(url(name), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: true, hash: detail.hash }),
-      });
+      r = await putJson(url(name), { enabled: true, hash: detail.hash });
       if (!r.ok) detailMsg = await errDetail(r);
     } catch {
       r = null;
@@ -249,17 +207,7 @@ export default function SkillsCard() {
   async function disable(name: string) {
     setDisabling(name);
     setRowErr((e) => ({ ...e, [name]: "" }));
-    let fail = "";
-    try {
-      const r = await fetch(url(name), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: false }),
-      });
-      if (!r.ok) fail = await errDetail(r);
-    } catch {
-      fail = "Network error";
-    }
+    const fail = await send(url(name), "PUT", { enabled: false });
     if (fail) {
       setRowErr((er) => ({ ...er, [name]: `Couldn't disable ${name}: ${fail}. Nothing was changed.` }));
     } else {
@@ -291,22 +239,13 @@ export default function SkillsCard() {
         onKeyDown={(e) => {
           if (e.key === "Escape") closePanel(name);
         }}
-        style={{
-          background: tokens.color.card,
-          border: `1px solid ${tokens.color.border2}`,
-          borderRadius: tokens.radius.md,
-          padding: 16,
-          marginTop: 16,
-          display: "flex",
-          flexDirection: "column",
-          gap: 16,
-        }}
+        style={panelBox}
       >
         <h3
           id={`skill-panel-heading-${name}`}
           ref={headingRef}
           tabIndex={-1}
-          style={{ fontSize: "var(--fs-h3, 15px)", fontWeight: 600, lineHeight: 1.3, margin: 0, color: tokens.color.ink, overflowWrap: "anywhere" }}
+          style={panelHeading}
         >
           {name}
         </h3>
@@ -409,7 +348,7 @@ export default function SkillsCard() {
       >
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           <span style={{ ...body14, fontWeight: 600, color: tokens.color.ink, overflowWrap: "anywhere" }}>{s.name}</span>
-          <span data-testid="skill-status" style={{ ...chipBase, ...c.style }}>
+          <span data-testid="skill-status" style={c.style}>
             {c.text}
           </span>
           {(s.valid || s.enabled) && (
@@ -507,19 +446,14 @@ export default function SkillsCard() {
         {status}
       </div>
       <div aria-busy={rows === null && listError === null}>
-        {listError !== null ? (
-          <div role="alert" data-testid="skills-load-error" style={{ ...errText, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-            <span>{`Couldn't load skills: ${listError}. Check the backend is running, then try again.`}</span>
-            <button type="button" style={rowBtn} className="coarse-tap" data-testid="skills-retry" onClick={() => void loadList()}>
-              Try again
-            </button>
-          </div>
-        ) : rows === null ? (
-          <Skeleton label="Loading skills" style={{ display: "grid", gap: 10 }}>
-            <Bone w="70%" h={14} />
-            <Bone w="55%" h={14} />
-            <Bone w="62%" h={14} />
-          </Skeleton>
+        {listError !== null || rows === null ? (
+          <ListState
+            error={listError === null ? null : `Couldn't load skills: ${listError}. Check the backend is running, then try again.`}
+            label="Loading skills"
+            onRetry={() => void loadList()}
+            testId="skills-load-error"
+            retryTestId="skills-retry"
+          />
         ) : rows.length === 0 ? (
           <div data-testid="skills-empty">
             <div style={{ ...body14, fontWeight: 600, color: tokens.color.ink }}>No skills found.</div>

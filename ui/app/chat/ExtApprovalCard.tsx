@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { extractDetail } from "../lib/api";
 import { tokens, btn, btnGhost } from "../styles";
 import {
   announce,
@@ -47,11 +48,6 @@ const pre: React.CSSProperties = {
   maxHeight: 240,
   overflow: "auto",
 };
-
-async function detailOf(r: Response): Promise<string> {
-  const d = await r.json().catch(() => ({}));
-  return typeof d?.detail === "string" ? d.detail : `HTTP ${r.status}`;
-}
 
 export default function ExtApprovalCard({
   threadId,
@@ -156,7 +152,7 @@ export default function ExtApprovalCard({
         setStale(true);
         await onReread();
       } else {
-        setError(await detailOf(r));
+        setError(await extractDetail(r));
       }
     } catch {
       setError("Network error");

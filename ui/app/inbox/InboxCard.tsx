@@ -345,17 +345,20 @@ export default function InboxCard({
     }
   }
 
+  const patchRow = (i: number, body: object) =>
+    fetch(`/api/proposals/${id}/rows/${i}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...INBOX_SURFACE_HEADER },
+      body: JSON.stringify(body),
+    });
+
   async function approve() {
     if (blocked || allSkipped) return;
     await act("approve", async () => {
       // Rows skipped by default are only skipped in this view until saved (261121-kwu).
       for (let i = 0; i < rows.length; i++) {
         if (!rows[i].skip_default) continue;
-        const s = await fetch(`/api/proposals/${id}/rows/${i}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json", ...INBOX_SURFACE_HEADER },
-          body: JSON.stringify({ skip: true }),
-        });
+        const s = await patchRow(i, { skip: true });
         if (!s.ok) return fail(s);
       }
       const r = await fetch(`/api/proposals/${id}/approve`, {
@@ -392,11 +395,7 @@ export default function InboxCard({
     if (blocked) return;
     const next = !(rows[i].skip === true);
     await act(i, async () => {
-      const r = await fetch(`/api/proposals/${id}/rows/${i}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...INBOX_SURFACE_HEADER },
-        body: JSON.stringify({ skip: next }),
-      });
+      const r = await patchRow(i, { skip: next });
       if (!r.ok) return fail(r);
       let resp: unknown = null;
       try {
@@ -424,11 +423,7 @@ export default function InboxCard({
   async function setCategory(i: number, value: string | null) {
     if (blocked) return;
     await act(i, async () => {
-      const r = await fetch(`/api/proposals/${id}/rows/${i}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...INBOX_SURFACE_HEADER },
-        body: JSON.stringify({ category: value }),
-      });
+      const r = await patchRow(i, { category: value });
       if (!r.ok) return fail(r);
       // The UI only sends names from the server's own list (or null), so the sent value is what is stored.
       onRows(
@@ -447,11 +442,7 @@ export default function InboxCard({
     const n = Number(amountDraft);
     if (blocked || amountDraft.trim() === "" || !Number.isFinite(n) || n <= 0) return;
     await act(0, async () => {
-      const r = await fetch(`/api/proposals/${id}/rows/0`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...INBOX_SURFACE_HEADER },
-        body: JSON.stringify({ amount: n }),
-      });
+      const r = await patchRow(0, { amount: n });
       if (!r.ok) return fail(r);
       onRows(id, rows.map((row, k) => (k === 0 ? { ...row, after: { ...row.after, amount: String(n) } } : row)));
       setEditAmount(false);
