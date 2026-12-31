@@ -105,22 +105,6 @@ type Account = {
 
 const ASSET_TYPES = ["crypto", "idx_stock", "mutual_fund", "bond", "other"] as const;
 
-// datetime-local value from a Date using LOCAL wall-clock components (verbatim
-// from TransactionModal — avoids the toISOString() UTC shift).
-function toLocalDatetimeInputValue(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
-}
-
-// CR-02: the event column is a plain DATE — take the LOCAL calendar date of the
-// datetime-local value directly. NEVER new Date(v).toISOString() here: that
-// reinterprets the wall-clock string as UTC and books early-morning WIB trades
-// (00:00–06:59) a day early. The datetime-local value is already local
-// "YYYY-MM-DDTHH:mm", so its first 10 chars are the local calendar date.
-const toLocalDateOnly = (v: string) => v.slice(0, 10);
-
 export default function HoldingModal({
   platforms,
   onClose,
@@ -154,9 +138,9 @@ export default function HoldingModal({
   const [feeKindPick, setFeeKindPick] = useState<"coin" | "cash" | null>(
     editEvent?.fee_kind === "coin" || editEvent?.fee_kind === "cash" ? editEvent.fee_kind : null
   );
-  const [date, setDate] = useState(
-    editEvent ? `${editEvent.date}T00:00` : toLocalDatetimeInputValue(new Date())
-  );
+  // Default is the LOCAL calendar date ("en-CA" prints YYYY-MM-DD). Never
+  // toISOString(): UTC books early-morning WIB trades a day early.
+  const [date, setDate] = useState(editEvent?.date ?? new Date().toLocaleDateString("en-CA"));
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -306,7 +290,7 @@ export default function HoldingModal({
         event_type: eventType,
         quantity: parseFloat(quantity),
         price: parseFloat(price),
-        date: toLocalDateOnly(date),
+        date,
       };
       if (isFunded) {
         body.cash_amount = parseFloat(cashAmount);
@@ -332,7 +316,7 @@ export default function HoldingModal({
         // cash_currency is omitted: the backend takes it from the account.
         // event_currency only for a new position; a held one keeps its own.
         ...(held ? {} : { event_currency: newCcy }),
-        date: toLocalDateOnly(date),
+        date,
         asset_type: assetType,
         ...(hasFee ? { fee: feeNum, fee_kind: feeKind } : {}),
         ...(bondMode ? { bond: termsBody(terms) } : {}),
@@ -343,7 +327,7 @@ export default function HoldingModal({
         event_type: eventType,
         quantity: parseFloat(quantity),
         price: parseFloat(price),
-        date: toLocalDateOnly(date),
+        date,
         asset_type: assetType,
         platform_id: parseInt(platformId, 10),
       };
@@ -507,7 +491,7 @@ export default function HoldingModal({
             <label style={label}>Date</label>
             <input
               style={input}
-              type="datetime-local"
+              type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />
