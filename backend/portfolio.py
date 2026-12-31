@@ -26,7 +26,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend import fx, scope
@@ -38,9 +38,8 @@ from backend.models import (
     Platform,
     PortfolioEvent,
     PortfolioValueHistory,
-    PriceCache,
 )
-from backend.prices import is_stale as _price_is_stale
+from backend.prices import is_stale as _price_is_stale, latest_price as _latest_price
 
 logger = logging.getLogger(__name__)
 
@@ -213,25 +212,6 @@ def unrealized_pnl(
     if current_price is None:
         return None
     return (current_price - avg_cost) * qty
-
-
-def _latest_price(db: Session, ticker: str, owner_user_id: int) -> PriceCache | None:
-    """Most-recent price_cache row for a ticker (by fetched_at, id), or None.
-
-    All prices (fetched or manual) flow through price_cache, so this is the one
-    read path for "current price". Fetched rows (owner NULL) are shared; a manual
-    row counts only for the user who set it, so the caller passes the holding's
-    platform owner (D-19).
-    """
-    return db.scalars(
-        select(PriceCache)
-        .where(
-            PriceCache.ticker == ticker,
-            or_(PriceCache.owner_user_id.is_(None), PriceCache.owner_user_id == owner_user_id),
-        )
-        .order_by(PriceCache.fetched_at.desc(), PriceCache.id.desc())
-        .limit(1)
-    ).first()
 
 
 def portfolio_summary(db: Session, usd_view: bool = False) -> dict:

@@ -197,3 +197,21 @@ def test_fetched_prices_and_fx_stay_shared(world, authed):
         assert r.status_code == 200, r.text
         bodies.append(r.json())
     assert bodies[0] == bodies[1] and bodies[0]["rate"] is not None
+
+
+def test_refresh_ignores_another_users_manual_price(world, monkeypatch):
+    """X's fresh manual price makes X's ticker fresh, never Y's: Y's is still fetched."""
+    from backend import prices
+
+    t = world.ticker("I")
+    world.hold(t, "X")
+    world.hold(t, "Y")
+    world.price(t, "2000.00", "manual", 0.5, owner="X")
+    calls = []
+    monkeypatch.setitem(prices.PRICE_ADAPTERS, "crypto", lambda ticker: calls.append(ticker))
+    with SessionLocal() as db:
+        mine = prices.refresh_all_prices(db, platform_ids=[world.plats["X"]])
+        assert mine == {"refreshed": 0, "skipped": 1, "failed": 0} and calls == []
+        other = prices.refresh_all_prices(db, platform_ids=[world.plats["Y"]])
+        assert other == {"refreshed": 0, "skipped": 0, "failed": 1} and calls == [t]
+        db.rollback()

@@ -67,8 +67,7 @@ def _is_marker(name: str) -> bool:
 # ---------------------------------------------------------------------------
 ALLOW: dict = {
     ("prices.py", "refresh_all_prices"): "system job: fetches every user's tickers once (D-11a)",
-    ("prices.py", "_latest_price_row"): "owner-blind staleness check by design (D-20a)",
-    ("portfolio.py", "_latest_price"): "owner-aware by the platform owner passed in (D-19)",
+    ("prices.py", "latest_price"): "owner-aware by the platform owner passed in (D-19)",
     ("ext_calls.py", "guard_secrets"): "outbound secret guard must see every pending token",
     ("query.py", "_extract_proposals"): "id-derived: ids come from the user's own run",
     ("query.py", "reject_run_proposals"): "id-derived: ids come from the user's own run",
