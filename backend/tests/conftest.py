@@ -91,29 +91,7 @@ def _ensure_test_database() -> None:
 
 
 def _migrate_to_head() -> None:
-    """Run `alembic upgrade head` against DATABASE_URL, once per pytest process.
-
-    Imports the real, pip-installed alembic package rather than this repo's
-    own alembic/ scaffold directory (env.py + versions/), which shares its
-    top-level name and would otherwise shadow it once pytest has put the
-    repo root on sys.path — mirrors test_category_migration.py's
-    `_ensure_real_alembic_package` workaround for the identical problem.
-    """
-    cached = sys.modules.get("alembic")
-    if cached is None or not hasattr(cached, "op"):
-        if cached is not None:
-            del sys.modules["alembic"]
-        shadow_init = (_REPO_ROOT / "alembic" / "__init__.py").resolve()
-        original_path = list(sys.path)
-        try:
-            sys.path = [
-                p for p in sys.path
-                if (Path(p or ".") / "alembic" / "__init__.py").resolve() != shadow_init
-            ]
-            import alembic  # noqa: F401 — repopulates sys.modules["alembic"] correctly
-        finally:
-            sys.path = original_path
-
+    """Run `alembic upgrade head` against DATABASE_URL, once per pytest process."""
     from alembic.config import Config
     from alembic import command
 
