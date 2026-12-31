@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { tokens, card } from "../styles";
-import Skeleton, { Bone } from "../components/Skeleton";
 import ConfirmDialog from "../overview/ConfirmDialog";
+import ListState from "./ListState";
 import {
   body14,
   small,
@@ -429,19 +429,12 @@ export default function PeopleCard({ onChanged }: { onChanged: () => void }) {
       )}
 
       <div aria-busy={people === null && listError === null}>
-        {listError !== null ? (
-          <div role="alert" style={{ ...errText, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-            <span>{`Couldn't load people: ${listError}.`}</span>
-            <button type="button" style={rowBtn} className="coarse-tap" onClick={() => void loadAll()}>
-              Try again
-            </button>
-          </div>
-        ) : sorted === null ? (
-          <Skeleton label="Loading people" style={{ display: "grid", gap: 10 }}>
-            <Bone w="70%" h={14} />
-            <Bone w="55%" h={14} />
-            <Bone w="62%" h={14} />
-          </Skeleton>
+        {listError !== null || sorted === null ? (
+          <ListState
+            error={listError === null ? null : `Couldn't load people: ${listError}.`}
+            label="Loading people"
+            onRetry={() => void loadAll()}
+          />
         ) : (
           <>
             <ul aria-label="People" style={{ margin: 0, padding: 0 }}>

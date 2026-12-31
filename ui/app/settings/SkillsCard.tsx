@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { tokens, card, btn } from "../styles";
-import Skeleton, { Bone } from "../components/Skeleton";
+import ListState from "./ListState";
 import {
   blockLabel,
   body14,
@@ -451,19 +451,14 @@ export default function SkillsCard() {
         {status}
       </div>
       <div aria-busy={rows === null && listError === null}>
-        {listError !== null ? (
-          <div role="alert" data-testid="skills-load-error" style={{ ...errText, display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-start" }}>
-            <span>{`Couldn't load skills: ${listError}. Check the backend is running, then try again.`}</span>
-            <button type="button" style={rowBtn} className="coarse-tap" data-testid="skills-retry" onClick={() => void loadList()}>
-              Try again
-            </button>
-          </div>
-        ) : rows === null ? (
-          <Skeleton label="Loading skills" style={{ display: "grid", gap: 10 }}>
-            <Bone w="70%" h={14} />
-            <Bone w="55%" h={14} />
-            <Bone w="62%" h={14} />
-          </Skeleton>
+        {listError !== null || rows === null ? (
+          <ListState
+            error={listError === null ? null : `Couldn't load skills: ${listError}. Check the backend is running, then try again.`}
+            label="Loading skills"
+            onRetry={() => void loadList()}
+            testId="skills-load-error"
+            retryTestId="skills-retry"
+          />
         ) : rows.length === 0 ? (
           <div data-testid="skills-empty">
             <div style={{ ...body14, fontWeight: 600, color: tokens.color.ink }}>No skills found.</div>
