@@ -6,7 +6,7 @@ import { tokens, card, input, btn, btnText } from "../styles";
 import { sectionTitle } from "./sectionStyles";
 import RowMenu from "../components/RowMenu";
 import ConfirmDialog from "../overview/ConfirmDialog";
-import { extractDetail } from "../lib/api";
+import { extractDetail, send } from "../lib/api";
 
 // ---------------------------------------------------------------------------
 // PlatformManager — list platforms with inline edit + delete (D-12).
@@ -52,56 +52,26 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
   const [error, setError] = useState<string | null>(null);
   const [deleteFlow, setDeleteFlow] = useState<DeleteFlowState>({ stage: "idle" });
 
+  const showError = (detail: string) => setError(`Couldn't save platform: ${detail}. Nothing was changed.`);
+
   async function saveAdd(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    try {
-      const r = await fetch("/api/platforms", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName, kind: newKind || null, currency: newCcy }),
-      });
-      if (r.ok) {
-        setNewName("");
-        setNewKind("");
-        setNewCcy("IDR");
-        setAdding(false);
-        onChanged();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save platform: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save platform: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    }
+    const failed = await send("/api/platforms", "POST", { name: newName, kind: newKind || null, currency: newCcy });
+    if (failed !== null) return showError(failed);
+    setNewName("");
+    setNewKind("");
+    setNewCcy("IDR");
+    setAdding(false);
+    onChanged();
   }
 
   async function saveEdit(id: number) {
     setError(null);
-    try {
-      const r = await fetch(`/api/platforms/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: editName, kind: editKind || null, currency: editCcy }),
-      });
-      if (r.ok) {
-        setEditingId(null);
-        onChanged();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save platform: ${detail}. Nothing was changed.`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save platform: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-    }
+    const failed = await send(`/api/platforms/${id}`, "PUT", { name: editName, kind: editKind || null, currency: editCcy });
+    if (failed !== null) return showError(failed);
+    setEditingId(null);
+    onChanged();
   }
 
   async function confirmDelete(platform: Platform) {
@@ -127,15 +97,10 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
         });
         return;
       }
-      const detail = await extractDetail(r);
-      setError(`Couldn't save platform: ${detail}. Nothing was changed.`);
+      showError(await extractDetail(r));
       setDeleteFlow({ stage: "idle" });
     } catch (e) {
-      setError(
-        `Couldn't save platform: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
+      showError(e instanceof Error ? e.message : "Network error");
       setDeleteFlow({ stage: "idle" });
     }
   }
@@ -144,27 +109,10 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
     if (deleteFlow.stage !== "reassign") return;
     const { platform, targetId } = deleteFlow;
     setError(null);
-    try {
-      const r = await fetch(
-        `/api/platforms/${platform.id}?reassign_to=${targetId}`,
-        { method: "DELETE" }
-      );
-      if (r.ok) {
-        setDeleteFlow({ stage: "idle" });
-        onChanged();
-      } else {
-        const detail = await extractDetail(r);
-        setError(`Couldn't save platform: ${detail}. Nothing was changed.`);
-        setDeleteFlow({ stage: "idle" });
-      }
-    } catch (e) {
-      setError(
-        `Couldn't save platform: ${
-          e instanceof Error ? e.message : "Network error"
-        }. Nothing was changed.`
-      );
-      setDeleteFlow({ stage: "idle" });
-    }
+    const failed = await send(`/api/platforms/${platform.id}?reassign_to=${targetId}`, "DELETE");
+    setDeleteFlow({ stage: "idle" });
+    if (failed !== null) showError(failed);
+    else onChanged();
   }
 
   const reassignTargetName =

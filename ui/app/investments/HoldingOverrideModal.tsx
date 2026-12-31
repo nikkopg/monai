@@ -364,8 +364,8 @@ export default function HoldingOverrideModal({
           style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
         >
           <button type="button" disabled={saving} onClick={onClose} style={btnText}>
-              Cancel
-            </button>
+            Cancel
+          </button>
           <button
             style={btn}
             type="submit"

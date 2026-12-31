@@ -8,7 +8,7 @@ import { tokens, card, btnDark } from "../../styles";
 import HoldingModal from "../HoldingModal";
 import { BondLine, CouponSchedule } from "../BondLine";
 import type { BondInfo } from "../../lib/bond";
-import { extractDetail, fmtPlain } from "../../lib/api";
+import { fmtPlain, send } from "../../lib/api";
 import { fmtAmount, fmtAmountSigned, fmtUsdPrice, rateHover } from "../../lib/money";
 import RowMenu from "../../components/RowMenu";
 import Skeleton, { Bone } from "../../components/Skeleton";
@@ -113,13 +113,9 @@ export default function PlatformDetailPage() {
       `Delete this ${e.event_type} of ${e.ticker} on ${e.date}?` +
       (e.transaction_id != null ? " The linked cash transaction will also be deleted." : "");
     if (!window.confirm(msg)) return;
-    try {
-      const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
-      if (r.ok) load({ silent: true });
-      else window.alert("Couldn't delete event: " + (await extractDetail(r)));
-    } catch (err) {
-      window.alert("Couldn't delete event: " + (err instanceof Error ? err.message : "Network error"));
-    }
+    const failed = await send(`/api/portfolio-events/${e.id}`, "DELETE");
+    if (failed !== null) window.alert("Couldn't delete event: " + failed);
+    else load({ silent: true });
   }
 
   async function load(opts?: { silent?: boolean }) {

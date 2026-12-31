@@ -10,7 +10,7 @@
 import { useState } from "react";
 
 import { tokens, input, btn, btnText } from "../styles";
-import { extractDetail } from "../lib/api";
+import { send } from "../lib/api";
 import { fmtAmountSigned } from "../lib/money";
 import RowMenu from "../components/RowMenu";
 import { pnlColor } from "./format";
@@ -39,31 +39,19 @@ export default function ClosedPositions({
   const [date, setDate] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  async function call(r: ClosedPosition, verb: string, req: () => Promise<Response>) {
+  async function call(r: ClosedPosition, verb: string, method: "PUT" | "DELETE", body?: unknown) {
     setError(null);
-    try {
-      const res = await req();
-      if (res.ok) {
-        setEditingId(null);
-        load();
-      } else {
-        setError(`Couldn't ${verb} ${r.ticker}: ${await extractDetail(res)}`);
-      }
-    } catch (e) {
-      setError(
-        `Couldn't ${verb} ${r.ticker}: ${e instanceof Error ? e.message : "Network error"}`
-      );
+    const failed = await send(`/api/closed-positions/${r.id}`, method, body);
+    if (failed !== null) {
+      setError(`Couldn't ${verb} ${r.ticker}: ${failed}`);
+    } else {
+      setEditingId(null);
+      load();
     }
   }
 
   const save = (r: ClosedPosition) =>
-    call(r, "save", () =>
-      fetch(`/api/closed-positions/${r.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ realized_pnl: parseFloat(pnl), close_date: date }),
-      })
-    );
+    call(r, "save", "PUT", { realized_pnl: parseFloat(pnl), close_date: date });
 
   const remove = (r: ClosedPosition) => {
     if (
@@ -72,9 +60,7 @@ export default function ClosedPositions({
       )
     )
       return;
-    return call(r, "delete", () =>
-      fetch(`/api/closed-positions/${r.id}`, { method: "DELETE" })
-    );
+    return call(r, "delete", "DELETE");
   };
 
   if (rows.length === 0) {

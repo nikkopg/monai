@@ -8,7 +8,7 @@ import { tokens, card, btnDark, btnText, notice } from "../styles";
 import { sectionTitle, columnHeader, groupRow } from "./sectionStyles";
 import { type Platform } from "./PlatformManager";
 import ClosedPositions, { type ClosedPosition } from "./ClosedPositions";
-import { extractDetail, fmtPlain } from "../lib/api";
+import { fmtPlain, send } from "../lib/api";
 import { fmtAmount, fmtAmountSigned, fmtUsdPrice, rateHover } from "../lib/money";
 import { GOLDS, assetLabel, fmtShort } from "../overview/holdings";
 import { fmtQty, pnlColor, TickerBadge, withIdr } from "./format";
@@ -1006,20 +1006,9 @@ export default function InvestmentsPage() {
                                     )
                                       return;
                                     setDeleteError(null);
-                                    try {
-                                      const r = await fetch(`/api/holdings/${h.id}`, {
-                                        method: "DELETE",
-                                      });
-                                      if (r.ok) load();
-                                      else
-                                        setDeleteError(
-                                          `Couldn't delete ${h.ticker}: ${await extractDetail(r)}`
-                                        );
-                                    } catch (e) {
-                                      setDeleteError(
-                                        `Couldn't delete ${h.ticker}: ${e instanceof Error ? e.message : "Network error"}`
-                                      );
-                                    }
+                                    const failed = await send(`/api/holdings/${h.id}`, "DELETE");
+                                    if (failed !== null) setDeleteError(`Couldn't delete ${h.ticker}: ${failed}`);
+                                    else load();
                                   },
                                 },
                               ]}

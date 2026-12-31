@@ -68,8 +68,8 @@ export default function PriceOverrideDialog({ holding, onClose, onSaved }: Props
           style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 16 }}
         >
           <button type="button" disabled={saving} onClick={onClose} style={btnText}>
-              Cancel
-            </button>
+            Cancel
+          </button>
           <button style={btn} type="submit" disabled={saving}>
             {saving ? "Saving…" : "Set price"}
           </button>
