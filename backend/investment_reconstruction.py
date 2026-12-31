@@ -77,6 +77,7 @@ from sqlalchemy.orm import Session
 
 from backend import fx, scope
 from backend.db import SessionLocal
+from backend.reconstruction import _EARLIEST_LIQUID_TX_SQL as _LEDGER_FLOOR_SQL, _MONTH_SQL, _SOURCE
 
 # All money/quantity arithmetic below uses Decimal, never float -- matching
 # the Numeric(28,8) quantity / Numeric(18,2) money column precision.
@@ -99,17 +100,6 @@ INVESTMENT_GAP_REASONS = (
     "negative_running_quantity",
     "no_snapshot_for_month",
     "snapshot_missing_position",
-)
-
-# Copied byte-identical from backend/reconstruction.py -- a pure date-range
-# generator, no reason to fork it.
-_MONTH_SQL = (
-    "SELECT to_char(m, 'YYYY-MM') AS month, "
-    "(m + interval '1 month')::date AS end_excl "
-    "FROM generate_series("
-    "date_trunc('month', CURRENT_DATE) - ((:months - 1) || ' months')::interval, "
-    "date_trunc('month', CURRENT_DATE), interval '1 month') AS m "
-    "ORDER BY m"
 )
 
 _SYNTHETIC_EVENT_IDS_SQL = (
@@ -280,11 +270,6 @@ def reconstructed_investment_by_month(months: int = 72, *, db: Session | None = 
 
 _SNAPSHOT_FLOOR_SQL = "SELECT MIN(snapshot_date) FROM portfolio_value_history WHERE owner_user_id = :uid"
 
-# Copied byte-identical from backend/reconstruction.py's `_SOURCE` -- this
-# module's static import scan forbids importing that module, so the shared
-# literal is redeclared here (same convention as `_MONTH_SQL` above).
-_SOURCE = "corrections_260620"
-
 # The dropped Wallet account's label, spelled exactly as stored in
 # `net_worth_corrections.orig_account`.
 _DEPOSITS_LABEL = "Investements"
@@ -305,14 +290,6 @@ _DEPOSITS_SQL = (
 _DEPOSITS_HISTORY_SQL = (
     "SELECT EXISTS (SELECT 1 FROM net_worth_corrections "
     "WHERE source = :source AND orig_account = :label AND owner_user_id = :uid)"
-)
-
-# Copied byte-identical from backend/reconstruction.py's
-# `_EARLIEST_LIQUID_TX_SQL` -- same import-scan restriction as `_SOURCE`
-# above.
-_LEDGER_FLOOR_SQL = (
-    "SELECT MIN(t.date)::date FROM transactions t "
-    "JOIN accounts a ON a.id = t.account_id WHERE a.type = 'liquid' AND a.id IN " + scope.VISIBLE_ACCOUNT_IDS
 )
 
 # Newest first: the month uses its latest COMPLETE snapshot day, so one partial

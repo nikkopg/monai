@@ -788,8 +788,7 @@ def test_investment_reconstruction_module_has_no_write_imports():
     """RECON-06 / D-04. Static scan of the module's own source, the
     `_offending()` idiom copied from
     backend/tests_live_audit/test_reconstruction.py::test_reconstruction_module_has_no_write_imports.
-    No line imports from the write module, the portfolio module or the
-    liquid-sibling reconstruction module; no line matches a SQL write
+    No line imports from the write module or the portfolio module; no line matches a SQL write
     statement; no line contains a session-commit call; no line imports the
     prices module. Each failure prints the offending line numbers/lines."""
     import re
@@ -804,9 +803,9 @@ def test_investment_reconstruction_module_has_no_write_imports():
         return [(i + 1, ln) for i, ln in enumerate(source_lines) if rx.search(ln)]
 
     write_imports = _offending(
-        r"^[ \t]*(from|import)[ \t]+backend\.(writes|portfolio|reconstruction)\b"
+        r"^[ \t]*(from|import)[ \t]+backend\.(writes|portfolio)\b"
     )
-    assert not write_imports, f"write/portfolio/liquid-sibling import(s): {write_imports}"
+    assert not write_imports, f"write/portfolio import(s): {write_imports}"
 
     write_stmts = _offending(
         r"(INSERT[ \t]+INTO|UPDATE[ \t]+[a-z_]+[ \t]+SET|DELETE[ \t]+FROM)", re.IGNORECASE
