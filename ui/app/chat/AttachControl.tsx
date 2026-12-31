@@ -472,7 +472,7 @@ export function AttachPanel({
           <div style={{ fontSize: "var(--fs-body, 14px)", color: tokens.color.ink }}>
             {accounts === "failed"
               ? "Couldn't load your accounts."
-              : "No account can take transactions yet. Add one in Cash flow first."}
+              : "No account can take transactions yet. Add one in Settings first."}
           </div>
         )}
       </div>

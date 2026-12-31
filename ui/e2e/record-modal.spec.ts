@@ -361,3 +361,24 @@ test.describe("record-modal — Transfer segment (REC-04)", () => {
     expect(transferPosted).toBe(false);
   });
 });
+
+test("an edit sends the date only when it was changed", async ({ page }) => {
+  await mockRecords(page);
+  const bodies: Record<string, unknown>[] = [];
+  await page.route("**/api/transactions/101", async (route) => {
+    bodies.push(route.request().postDataJSON());
+    await route.fulfill({ json: txFixture()[0] });
+  });
+
+  await openEditModal(page);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.poll(() => bodies.length).toBe(1);
+  expect(bodies[0]).not.toHaveProperty("date");
+  expect(bodies[0]).not.toHaveProperty("is_transfer");
+
+  await openEditModal(page);
+  await page.locator('input[type="datetime-local"]').last().fill("2024-03-10T08:30");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.poll(() => bodies.length).toBe(2);
+  expect(bodies[1].date).toBe(new Date("2024-03-10T08:30").toISOString());
+});

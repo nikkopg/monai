@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { extractDetail } from "../lib/api";
 import { PASSWORD_ERRORS, passwordProblem } from "../lib/password";
 import { tokens, card, input, btn, btnGhost, notice } from "../styles";
 import CategoryManager from "./CategoryManager";
@@ -191,14 +192,7 @@ export default function SettingsPage() {
         body: JSON.stringify(body),
       });
       if (!r.ok) {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
-        setState({ status: "error", message: detail });
+        setState({ status: "error", message: await extractDetail(r) });
         return false;
       }
       setState({ status: "success" });

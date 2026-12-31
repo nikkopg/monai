@@ -174,9 +174,13 @@ export default function PlatformDetailPage() {
       `Delete this ${e.event_type} of ${e.ticker} on ${e.date}?` +
       (e.transaction_id != null ? " The linked cash transaction will also be deleted." : "");
     if (!window.confirm(msg)) return;
-    const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
-    if (r.ok) load({ silent: true });
-    else window.alert("Couldn't delete event: " + (await extractDetail(r)));
+    try {
+      const r = await fetch(`/api/portfolio-events/${e.id}`, { method: "DELETE" });
+      if (r.ok) load({ silent: true });
+      else window.alert("Couldn't delete event: " + (await extractDetail(r)));
+    } catch (err) {
+      window.alert("Couldn't delete event: " + (err instanceof Error ? err.message : "Network error"));
+    }
   }
 
   async function load(opts?: { silent?: boolean }) {
@@ -247,6 +251,13 @@ export default function PlatformDetailPage() {
     (detail?.closed_realized_pnl ?? 0);
   const totalUnrealized =
     detail?.holdings.reduce((a, h) => a + (h.unrealized_pnl ?? 0), 0) ?? 0;
+
+  // Events carry no asset type: use the holding's. One with no holding row left
+  // keeps up to 8 decimals, so nothing is rounded away.
+  const eventAssetType = (ticker: string) => {
+    const h = detail?.holdings.find((x) => x.ticker === ticker);
+    return h ? h.asset_type : "crypto";
+  };
 
   const backLink = (
     <Link
@@ -675,7 +686,7 @@ export default function PlatformDetailPage() {
                         color: tokens.color.muted3,
                       }}
                     >
-                      {fmtQty(e.quantity, null)}
+                      {fmtQty(e.quantity, eventAssetType(e.ticker))}
                       {e.fee ? (
                         <span style={{ display: "block", fontSize: "var(--fs-xs, 12px)" }}>
                           {e.fee_kind === "coin"

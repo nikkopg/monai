@@ -191,6 +191,19 @@ test.describe("platform CRUD parity (PLAT-02)", () => {
     await expect.poll(() => reassignCalled).toBe(true);
   });
 
+  test("Delete refused without a holdings count shows the reason, not the reassign dialog", async ({ page }) => {
+    await mockInvestments(page);
+    await page.route("**/api/platforms/1", (route) =>
+      route.fulfill({ status: 422, json: { detail: "Synthetic refusal" } })
+    );
+    await page.goto("/settings");
+    await page.getByRole("button", { name: "Platform options: Binance", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText(/Synthetic refusal/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reassign & delete" })).toHaveCount(0);
+  });
+
   test("Settings lists platforms in the Platforms section", async ({ page }) => {
     await mockInvestments(page);
     await page.goto("/settings");

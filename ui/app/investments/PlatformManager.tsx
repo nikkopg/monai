@@ -16,7 +16,7 @@ import { extractDetail } from "../lib/api";
 // Delete flow:
 //   1. ConfirmDialog "Delete this platform? This can't be undone."
 //   2. DELETE /api/platforms/{id}
-//   3. If 422 -> read detail.affected_count, swap the dialog content for a
+//   3. If 422 with detail.affected_count -> swap the dialog content for a
 //      destination-platform <select> + reassign copy.
 //   4. On confirming the destination, re-issue DELETE with ?reassign_to=.
 // ---------------------------------------------------------------------------
@@ -111,9 +111,11 @@ export default function PlatformManager({ platforms, onChanged, loaded = true }:
         onChanged();
         return;
       }
-      if (r.status === 422) {
-        const errBody = await r.json().catch(() => ({}));
-        const affectedCount = errBody?.detail?.affected_count ?? 0;
+      // Only the "holdings use this platform" 422 carries a count and opens the
+      // reassign dialog; any other 422 reads inline.
+      const errBody = r.status === 422 ? await r.clone().json().catch(() => null) : null;
+      const affectedCount = errBody?.detail?.affected_count;
+      if (typeof affectedCount === "number") {
         const otherPlatforms = platforms.filter((p) => p.id !== platform.id);
         setDeleteFlow({
           stage: "reassign",

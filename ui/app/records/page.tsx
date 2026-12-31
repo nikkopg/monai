@@ -380,6 +380,8 @@ function RecordsInner() {
   const [skipNote, setSkipNote] = useState<string | null>(null);
 
   const didMountRef = useRef(false);
+  // Only the latest load() may touch state; a slower, older reply is dropped.
+  const loadSeq = useRef(0);
 
   async function loadSupport() {
     try {
@@ -413,6 +415,7 @@ function RecordsInner() {
   }
 
   async function load(reset: boolean) {
+    const seq = ++loadSeq.current;
     const atOffset = reset ? 0 : offset;
     setLoading(true);
     setError(null);
@@ -420,15 +423,17 @@ function RecordsInner() {
       const r = await fetch(`/api/transactions?${buildParams(atOffset).toString()}`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const rows: Tx[] = await r.json();
+      if (seq !== loadSeq.current) return;
       setTxs((prev) => (reset ? rows : [...prev, ...rows]));
       setOffset(atOffset + rows.length);
       setHasMore(rows.length === 100);
     } catch {
+      if (seq !== loadSeq.current) return;
       setError(
         "Couldn't load your records. Check the backend is running and reload the page."
       );
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }
 
@@ -1198,7 +1203,8 @@ function RecordsInner() {
               })}
               {hasMore && (
                 <div style={{ textAlign: "center", marginTop: 14 }}>
-                  <button type="button" className="tap44" style={btn} onClick={() => load(false)}>
+                  {/* Disabled while loading: paging mid-refetch would discard the refetch. */}
+                  <button type="button" className="tap44" style={btn} disabled={loading} onClick={() => load(false)}>
                     Load 100 more
                   </button>
                 </div>
