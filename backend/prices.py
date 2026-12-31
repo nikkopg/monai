@@ -136,12 +136,17 @@ def is_stale(fetched_at: datetime | None, asset_type: str | None) -> bool:
     return datetime.now(timezone.utc) - fetched_at > ttl
 
 
-def _latest_price_row(db: Session, h: Holding) -> PriceCache | None:
-    """The newest price the holding's owner can see: another person's manual price is not theirs."""
-    owner = select(Platform.owner_user_id).where(Platform.id == h.platform_id).scalar_subquery()
+def latest_price(db: Session, ticker: str, owner) -> PriceCache | None:
+    """Most-recent price_cache row for a ticker (by fetched_at, id), or None.
+
+    All prices (fetched or manual) flow through price_cache, so this is the one
+    read path for "current price". Fetched rows (owner NULL) are shared; a manual
+    row counts only for the user who set it, so the caller passes the holding's
+    platform owner (D-19), as an id or a scalar subquery.
+    """
     return db.scalars(
         select(PriceCache)
-        .where(PriceCache.ticker == h.ticker,
+        .where(PriceCache.ticker == ticker,
                or_(PriceCache.owner_user_id.is_(None), PriceCache.owner_user_id == owner))
         .order_by(PriceCache.fetched_at.desc(), PriceCache.id.desc())
         .limit(1)
@@ -190,7 +195,8 @@ def refresh_all_prices(
     for ticker, h in by_ticker.items():
         adapter = PRICE_ADAPTERS.get(h.asset_type or "other", fetch_manual_price)
         if not force:
-            row = _latest_price_row(db, h)
+            owner = select(Platform.owner_user_id).where(Platform.id == h.platform_id).scalar_subquery()
+            row = latest_price(db, ticker, owner)
             if row is not None and not is_stale(row.fetched_at, h.asset_type):
                 skipped += 1
                 continue
