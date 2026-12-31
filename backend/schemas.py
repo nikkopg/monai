@@ -624,23 +624,9 @@ class CategoryNode(BaseModel):
 CategoryNode.model_rebuild()
 
 
-class CategoryRenameRequest(BaseModel):
-    old_name: str
-    new_name: str
-
-
 class CategoryMergeRequest(BaseModel):
     from_name: str
     into_name: str
-
-
-class AffectedCountResponse(BaseModel):
-    """Response shape for the category affected-count read and rename/merge
-    responses, so the UI can show the count actually applied (D-09).
-    """
-
-    category: str
-    affected_count: int
 
 
 class QueryRequest(BaseModel):

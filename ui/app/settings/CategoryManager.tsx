@@ -23,10 +23,7 @@ import useDialog from "../components/useDialog";
 // POST /api/categories/merge — it combines two DIFFERENT named categories'
 // transaction history, which the newer per-node PUT/DELETE cannot express.
 // Per-node name/color/icon edits go through PUT /categories/{id} (built in
-// plan 11-03 specifically as the one-shot edit endpoint for this UI) rather
-// than the legacy single-field POST /categories/rename, since PUT already
-// covers rename as a subset and avoids a second network round-trip when both
-// name and color/icon change together.
+// plan 11-03 specifically as the one-shot edit endpoint for this UI).
 // ---------------------------------------------------------------------------
 
 type CategoryNode = {

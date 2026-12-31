@@ -1,5 +1,5 @@
 """
-Category management endpoint tests — CASH-07 (merge) and the affected-count read (D-09).
+Category management endpoint tests — CASH-07 (merge).
 
 Reworked for the hierarchy (Phase 11 plan 11-03): merge now operates on
 categories.name + transactions.category_id (D-11), not the legacy free-text
@@ -8,7 +8,6 @@ categories.name + transactions.category_id (D-11), not the legacy free-text
 ?kind= filter) has its own thorough coverage in test_category_hierarchy.py —
 not duplicated here.
 
-  - GET /categories/{name}/affected-count returns the transaction count
   - POST /categories/merge moves transactions.category_id + deletes the
     source row
   - mutating routes are auth-protected and route through apply_* helpers
@@ -93,23 +92,6 @@ def _cleanup(db, *, category_ids=(), tx_ids=()):
         if cat:
             db.delete(cat)
             db.commit()
-
-
-# ---------------------------------------------------------------------------
-# GET /categories/{name}/affected-count
-# ---------------------------------------------------------------------------
-
-def test_affected_count(client, db_session, authed):
-    cat = _make_category(db_session, _unique_cat("CatCount"))
-    ids = [_make_transaction(db_session, cat.id) for _ in range(3)]
-    try:
-        resp = client.get(f"/categories/{cat.name}/affected-count")
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["category"] == cat.name
-        assert body["affected_count"] == 3
-    finally:
-        _cleanup(db_session, category_ids=[cat.id], tx_ids=ids)
 
 
 # ---------------------------------------------------------------------------

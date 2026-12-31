@@ -150,8 +150,7 @@ ADMIN_ONLY: dict = {
     ("GET", "/settings/ollama-models"): "D-18: server settings are the admin's alone (SET-01)",
     **{k: "D-19: category merge, edit and delete are the admin's alone (SET-01)" for k in (
         ("PUT", "/categories/{category_id}"), ("DELETE", "/categories/{category_id}"),
-        ("POST", "/categories/merge"),
-        ("GET", "/categories/{name}/affected-count"))},
+        ("POST", "/categories/merge"))},
     **{k: "D-10..D-16: the admin console" for k in (
         ("GET", "/admin/users"), ("GET", "/admin/invites"), ("POST", "/admin/invites"),
         ("DELETE", "/admin/invites/{invite_id}"), ("POST", "/admin/users/{user_id}/reset-link"),

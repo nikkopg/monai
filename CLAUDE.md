@@ -143,7 +143,7 @@ data without your say-so.
 ## Layers
 | Layer | Files | Responsibility |
 |-------|-------|----------------|
-| HTTP / API | `backend/main.py` | Endpoints, dependency injection, error mapping (`ValueError`→422, generic→500), CORS |
+| HTTP / API | `backend/main.py` | Endpoints, dependency injection, error mapping (`ValueError`→422, generic→500) |
 | Schemas (DTO) | `backend/schemas.py` | Pydantic request/response models (`*Create`, `*Out`, `*Request`, `*Response`) |
 | AI query | `backend/query.py` | LLM routes question → `{tool, args}` JSON; executes + formats |
 | Tools (domain) | `backend/tools.py` | 33 parameterized tools in `TOOLS` (18 reads, snapshotted as `READ_TOOL_NAMES`, then 15 confirm-before-write tools); period resolution; answer formatting |

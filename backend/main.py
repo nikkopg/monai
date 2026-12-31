@@ -100,7 +100,6 @@ from backend.schemas import (
     AccountCreate,
     AccountOut,
     AccountUpdate,
-    AffectedCountResponse,
     BalanceAdjustmentCreate,
     BulkActionResponse,
     BulkDeleteRequest,
@@ -1720,30 +1719,6 @@ def delete_category(category_id: int, reassign_to: int | None = None, db: Sessio
 
     db.commit()
     return {"status": "deleted", "reassigned": reassigned}
-
-
-@app.get("/categories/{name}/affected-count", response_model=AffectedCountResponse, dependencies=[Depends(require_api_key), Depends(require_admin)])
-def category_affected_count(name: str, db: Session = Depends(get_session)):
-    """Count of transactions in a category AND its descendants (keyed read,
-    D-09). Unknown name -> 0 (matches the pre-hierarchy endpoint's behavior
-    of never 404ing on a read)."""
-    row = db.execute(text("SELECT id FROM categories WHERE name = :name LIMIT 1"), {"name": name}).first()
-    if row is None:
-        return AffectedCountResponse(category=name, affected_count=0)
-    count = int(
-        db.execute(
-            text(
-                "WITH RECURSIVE descendants AS ("
-                "  SELECT id FROM categories WHERE id = :cat_id"
-                "  UNION ALL"
-                "  SELECT c.id FROM categories c JOIN descendants d ON c.parent_id = d.id"
-                ") SELECT COUNT(*) FROM transactions WHERE category_id IN (SELECT id FROM descendants)"
-            ),
-            {"cat_id": row[0]},
-        ).scalar()
-        or 0
-    )
-    return AffectedCountResponse(category=name, affected_count=count)
 
 
 @app.post("/categories/merge", dependencies=[Depends(require_api_key), Depends(require_admin)])

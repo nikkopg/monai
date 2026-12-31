@@ -78,7 +78,6 @@ ALLOW: dict = {
     ("chat_tools.py", "_load"): "derives through the thread already checked at turn start",
     ("chat_tools.py", "read_attachment"): "id-derived: the account comes from an attachment of the checked thread",
     ("main.py", "delete_account"): "id-derived: _require_deletable_account loads it through scope.require_owned_account first",
-    ("main.py", "category_affected_count"): "admin-only via Depends(require_admin): counts every user's transactions in the one category tree (D-19)",
     ("main.py", "delete_category"): "category-in-use guard stays global (a category is one household tree)",
     ("scope.py", "visible_account_ids"): "the scope helper itself: this function is the scoping marker",
     ("scope.py", "owned_account_ids"): "the scope helper itself: this function is the scoping marker",
