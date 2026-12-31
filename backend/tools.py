@@ -1425,24 +1425,11 @@ def _proposed(operation: str, row: dict, summary: str, before: dict | None, afte
     }
 
 
-def _tx_to_dict(tx) -> dict:
-    """Serialize a Transaction ORM row to a JSON-safe dict."""
-    return {
-        "id": tx.id,
-        "date": tx.date.isoformat() if tx.date else None,
-        "amount": str(tx.amount),
-        "currency": tx.currency,
-        "category": tx.category,
-        "merchant": tx.merchant,
-        "notes": tx.notes,
-        "account_id": tx.account_id,
-        "is_transfer": tx.is_transfer,
-    }
-
-
 def _tx_before(db, tx) -> dict:
-    """_tx_to_dict as the caller may see it: a foreign coupon leg shows the masked label, no notes (D-24)."""
-    before = _tx_to_dict(tx)
+    """_transaction_snapshot as the caller may see it: a foreign coupon leg shows the masked label, no notes (D-24)."""
+    from backend.writes import _transaction_snapshot
+
+    before = _transaction_snapshot(tx)
     label, foreign = db.execute(
         text("SELECT " + merchant_mask("t") + ", " + coupon_of_other("t") + " FROM transactions t WHERE t.id = :tid"),
         scope.uid_params({"tid": tx.id}),

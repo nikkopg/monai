@@ -94,6 +94,7 @@ from backend.writes import (
     _portfolio_event_snapshot,
     _refuse_locked_leg,
     _require_deletable_account,
+    _transaction_snapshot,
     SHARE_OWNER_ONLY,
 )
 from backend.schemas import (
@@ -1390,17 +1391,7 @@ def create_transaction(payload: TransactionCreate, db: Session = Depends(get_ses
 def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Depends(get_session)):
     """Partial-update a transaction (CASH-04). Only supplied fields change."""
     tx = scope.require_transaction(db, tx_id)
-    before = {
-        "id": tx.id,
-        "date": tx.date.isoformat() if tx.date else None,
-        "amount": str(tx.amount),
-        "currency": tx.currency,
-        "category": tx.category,
-        "merchant": tx.merchant,
-        "notes": tx.notes,
-        "account_id": tx.account_id,
-        "is_transfer": tx.is_transfer,
-    }
+    before = _transaction_snapshot(tx)
     after = payload.model_dump(mode="json", exclude_none=True)
     try:
         apply_edit_transaction(db, tx_id, after, before)
@@ -1415,17 +1406,7 @@ def update_transaction(tx_id: int, payload: TransactionUpdate, db: Session = Dep
 def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
     """Delete a transaction (CASH-04)."""
     tx = scope.require_transaction(db, tx_id)
-    before = {
-        "id": tx.id,
-        "date": tx.date.isoformat() if tx.date else None,
-        "amount": str(tx.amount),
-        "currency": tx.currency,
-        "category": tx.category,
-        "merchant": tx.merchant,
-        "notes": tx.notes,
-        "account_id": tx.account_id,
-        "is_transfer": tx.is_transfer,
-    }
+    before = _transaction_snapshot(tx)
     try:
         deleted_ids = apply_delete_transaction_or_pair(db, tx_id, before)
     except ValueError as e:
@@ -1435,22 +1416,6 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_session)):
 
 
 _BULK_ACTION_MAX_IDS = 500  # blast-radius cap (T-17-06), mirrors GET /transactions' row cap
-
-
-def _tx_before_dict(tx: Transaction) -> dict:
-    """AuditLog `before` snapshot — same shape update_transaction/delete_transaction
-    build inline, with the LOAD-BEARING str(tx.amount) (auditlog-decimal-json-gotcha)."""
-    return {
-        "id": tx.id,
-        "date": tx.date.isoformat() if tx.date else None,
-        "amount": str(tx.amount),
-        "currency": tx.currency,
-        "category": tx.category,
-        "merchant": tx.merchant,
-        "notes": tx.notes,
-        "account_id": tx.account_id,
-        "is_transfer": tx.is_transfer,
-    }
 
 
 @app.post(
@@ -1487,7 +1452,7 @@ def bulk_delete_transactions(payload: BulkDeleteRequest, db: Session = Depends(g
             continue
         try:
             with db.begin_nested():  # a refusal part-way (an oversell guard) undoes that id's changes
-                deleted.extend(apply_delete_transaction_or_pair(db, tx_id, _tx_before_dict(tx)))
+                deleted.extend(apply_delete_transaction_or_pair(db, tx_id, _transaction_snapshot(tx)))
         except ValueError as e:
             skipped.append({"id": tx_id, "reason": str(e)})
     db.commit()
@@ -1527,7 +1492,7 @@ def bulk_recategorize_transactions(payload: BulkRecategorizeRequest, db: Session
             if tx.is_transfer:
                 skipped.append({"id": tx_id, "reason": "transfer leg — system-categorized"})
                 continue
-            apply_edit_transaction(db, tx_id, {"category": payload.category}, _tx_before_dict(tx), allow_paired=False)
+            apply_edit_transaction(db, tx_id, {"category": payload.category}, _transaction_snapshot(tx), allow_paired=False)
         except ValueError as e:
             skipped.append({"id": tx_id, "reason": str(e)})
             continue

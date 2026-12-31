@@ -240,8 +240,7 @@ def apply_delete_transaction(db: Session, tx_id: int, before: dict | None, allow
 
 
 def _transaction_snapshot(tx: Transaction) -> dict:
-    """Audit `before` snapshot for a transaction row (same shape the REST
-    delete endpoint builds inline) — used for sibling legs deleted as a pair."""
+    """Audit `before` snapshot of a transaction row. LOAD-BEARING: str(amount), AuditLog JSON can't hold a Decimal."""
     return {
         "id": tx.id,
         "date": tx.date.isoformat() if tx.date else None,
