@@ -281,25 +281,13 @@ export default function CategoryManager({ isAdmin }: Props) {
     allowInherit: boolean,
     onPick: (hex: string | null) => void
   ) {
+    const swatches: { name: string; hex: string | null }[] = [
+      ...(allowInherit ? [{ name: "Inherit parent color", hex: null }] : []),
+      ...categoryPalette,
+    ];
     return (
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
-        {allowInherit && (
-          <button
-            type="button"
-            title="Inherit parent color"
-            onClick={() => onPick(null)}
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: tokens.radius.pill,
-              border: selected === null ? `2px solid ${tokens.color.green}` : `1px solid ${tokens.color.border2}`,
-              background: tokens.color.sidebar,
-              cursor: "pointer",
-              padding: 0,
-            }}
-          />
-        )}
-        {categoryPalette.map((sw) => (
+        {swatches.map((sw) => (
           <button
             key={sw.name}
             type="button"
@@ -310,7 +298,7 @@ export default function CategoryManager({ isAdmin }: Props) {
               height: 18,
               borderRadius: tokens.radius.pill,
               border: selected === sw.hex ? `2px solid ${tokens.color.green}` : `1px solid ${tokens.color.border2}`,
-              background: sw.hex,
+              background: sw.hex ?? tokens.color.sidebar,
               cursor: "pointer",
               padding: 0,
             }}
