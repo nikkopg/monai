@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Modal from "../components/Modal";
 
 import { tokens, input, btn, btnText, label } from "../styles";
-import { send } from "../lib/api";
+import { extractDetail, send } from "../lib/api";
 import { fmtRateCompare, impliedRate } from "../lib/money";
 import { useEcbRate } from "../lib/ecb";
 
@@ -346,13 +346,7 @@ export default function TransactionModal({
       } else if (r.status === 404 && isEdit && onStale) {
         onStale();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setError(`Couldn't save transaction: ${detail}. Nothing was changed.`);
       }
     } catch (e) {

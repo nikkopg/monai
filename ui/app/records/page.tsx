@@ -11,6 +11,7 @@ import TransactionModal, {
 import ConfirmDialog from "../overview/ConfirmDialog";
 import RowMenu from "../components/RowMenu";
 import Skeleton, { Bone } from "../components/Skeleton";
+import { extractDetail } from "../lib/api";
 import { formatDateRange } from "../chat/labels";
 import { fmtAmount, fmtAmountSigned, fmtRateCompare, impliedRate, rateHover, sumIdr } from "../lib/money";
 import { fmtRowDate } from "../lib/inbox";
@@ -502,13 +503,7 @@ function RecordsInner() {
         setDeleteError(GONE);
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setDeleteError(`Couldn't save transaction: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -541,13 +536,7 @@ function RecordsInner() {
         }
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setBulkError(`Couldn't recategorize these records: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
@@ -592,13 +581,7 @@ function RecordsInner() {
         }
         await refresh();
       } else {
-        let detail = `HTTP ${r.status}`;
-        try {
-          const errBody = await r.json();
-          detail = errBody?.detail ?? detail;
-        } catch {
-          // keep the status-based detail
-        }
+        const detail = await extractDetail(r);
         setBulkError(`Couldn't delete these records: ${detail}. Nothing was changed.`);
       }
     } catch (e) {
