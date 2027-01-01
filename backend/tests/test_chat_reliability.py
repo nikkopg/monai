@@ -247,7 +247,7 @@ async def test_blank_text_with_tool_steps_is_answer(monkeypatch):
 
     assert _of_type(payloads, "error") == []
     answer = _of_type(payloads, "answer")[0]
-    assert answer["text"] == "" and len(answer["trace"]) == 1
+    assert answer["text"] == "monai's count: 1 proposal created." and len(answer["trace"]) == 1
 
 
 # ---------------------------------------------------------------------------

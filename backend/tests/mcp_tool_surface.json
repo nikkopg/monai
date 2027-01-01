@@ -450,7 +450,7 @@
         "rows": {
           "items": {
             "additionalProperties": false,
-            "description": "One buy or sell in a batch proposal (MCP propose_trades, chat propose_add_trades).\n\nLoose types on purpose: mcp_writes.propose_trade_batch validates and names the bad row.",
+            "description": "One buy or sell in a batch proposal (MCP propose_trades).\n\nLoose types on purpose: mcp_writes.propose_trade_batch validates and names the bad row.",
             "properties": {
               "account": {
                 "description": "Existing liquid account the cash left (buy) or reached (sell)",
