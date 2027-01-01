@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from backend import fx, scope
 from backend.db import engine, get_session_sync
+from backend.schemas import TradeRow
 
 # Named periods the router can choose from. Resolved to [start, end) date bounds.
 PERIODS = (
@@ -1998,6 +1999,27 @@ def propose_add_funded_sell(
     )
 
 
+def propose_add_trades(rows: list[TradeRow]) -> dict:
+    """Propose several buys and sells as one batch, for example a platform's
+    transaction history the owner pasted. Use it instead of repeated
+    propose_add_funded_buy or propose_add_funded_sell calls. Each row moves
+    cash_amount out of (buy) or into (sell) a liquid account and updates the
+    holding. Platform and account are existing names: use find_platforms and
+    find_accounts, and ask the owner which account when they did not say.
+    Leave out deposits, withdrawals, dividends and cancelled orders, and say
+    which lines you left out. Never guess a missing price, quantity or amount.
+    Returns a proposal for user confirmation and never changes data directly.
+    """
+    from backend.mcp_writes import BatchRefused, propose_trade_batch  # lazy: it imports this module
+
+    with get_session_sync() as db:
+        try:
+            result = propose_trade_batch(db, rows, channel="chat")
+        except BatchRefused as e:
+            return {"tool": "propose_add_trades", "error": str(e)}
+    return {"tool": "propose_add_trades", **result}
+
+
 def propose_add_balance_adjustment(account_id: int, target_balance: float) -> dict:
     """Propose reconciling an account's derived balance to target_balance. The
     stored delta becomes a visible 'Adjustment' record (ACCT-02). Returns a
@@ -2060,6 +2082,7 @@ TOOLS.update({
     "propose_add_funded_buy": propose_add_funded_buy,
     "propose_add_funded_sell": propose_add_funded_sell,
     "propose_add_balance_adjustment": propose_add_balance_adjustment,
+    "propose_add_trades": propose_add_trades,
 })
 
 # Chat (_llm_tool) and MCP (build_mcp) both read TOOLS[name]: wrap every entry once, in place,

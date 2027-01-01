@@ -38,6 +38,8 @@ import {
   APPROVER_KEY_ACTION_MSG,
   LEDGER_CHANGED_MSG,
   ALL_SKIPPED_MSG,
+  defaultSkipLedgerDuplicates,
+  recordsHref,
   type ProposalRow,
   type InboxProposal,
   type HeldCard,
@@ -664,5 +666,28 @@ test.describe("scheduled coupon (261117-rw1)", () => {
   test("a ~10 year expiry reads as waiting, not a countdown", () => {
     expect(pendingStatus(BASE + 3650 * 86_400_000, BASE)).toBe("Waiting for you");
     expect(pendingStatus(BASE + 365 * 86_400_000, BASE)).toBe("Waiting for you · expires in 8760 h");
+  });
+});
+
+test.describe("trade batches", () => {
+  const trade = (side: string, extra: object = {}): ProposalRow => ({
+    before: null,
+    after: { side, date: "2026-01-05", ticker: "AAA", quantity: "2", source_account_name: "Broker Cash" },
+    ...extra,
+  });
+  test("labels count trades and skips", () => {
+    expect(approveLabel("add_trades", [trade("buy")])).toBe("Record 1 trade");
+    expect(approveLabel("add_trades", [trade("buy"), trade("sell", { skip: true })])).toBe("Record 1 trade, 1 skipped");
+    expect(approvedFooter("add_trades", [trade("buy")])).toBe("1 added");
+    expect(skipAriaLabel(0, trade("sell"))).toBe("Skip row 1: sell 2 AAA");
+  });
+  test("a ledger duplicate starts skipped and the records link names the account", () => {
+    const flag: DuplicateFlag = { kind: "transaction", id: 1, date: "2026-01-05", amount: "-10", merchant: null };
+    const p = {
+      id: U, operation: "add_trades", payload: { rows: [trade("buy", { duplicates: [flag] }), trade("buy")] },
+    } as unknown as InboxProposal;
+    expect(defaultSkipLedgerDuplicates(p).payload.rows.map((r) => r.skip === true)).toEqual([true, false]);
+    const accounts = new Map([[7, { id: 7, name: "Broker Cash", currency: "IDR", current_balance: 0 }]]);
+    expect(recordsHref(p, accounts)).toBe("/records?account_id=7&date_from=2026-01-05&date_to=2026-01-05");
   });
 });

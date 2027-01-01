@@ -200,6 +200,7 @@ SCOPED_WRITE_TOOLS: dict = {  # tool -> case ids of test_write_leak_harness.py; 
     "propose_delete_holding": ("tool-propose_delete_holding",),
     "propose_add_funded_buy": ("tool-propose_add_funded_buy", "wr04-funded-tool"),
     "propose_add_funded_sell": ("tool-propose_add_funded_sell",),
+    "propose_add_trades": ("tool-propose_add_trades",),
 }
 PENDING_TOOLS: dict = {}
 # Write tools only the admin may use: refused at propose time and re-checked at confirm (D-20 as amended).

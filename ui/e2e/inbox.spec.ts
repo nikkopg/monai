@@ -34,6 +34,43 @@ import {
 // effects twice in `next dev`).
 // ---------------------------------------------------------------------------
 
+test("a trade batch lists every trade, warns about held positions and skips a row", async ({ page }) => {
+  const trade = (side: string, day: string, extra: Partial<ProposalRow> = {}): ProposalRow => ({
+    before: null,
+    after: {
+      side, date: day, platform: "Broker Contoh", platform_id: 1, ticker: "AAA", quantity: "2.5", price: "1000",
+      event_currency: "IDR", source_account_name: "Account A", cash_currency: "IDR", cash_amount: 2500,
+      asset_type: null, fee: null, fee_kind: null, notes: null,
+    },
+    duplicates: [],
+    ...extra,
+  });
+  const rows = Array.from({ length: 10 }, (_, i) => trade(i === 9 ? "sell" : "buy", `2026-09-${10 + i}`));
+  rows[1] = { ...rows[1], duplicates: [flagTx] };
+  await mockInbox(page, { list: [
+    proposal({
+      operation: "add_trades",
+      payload: {
+        operation: "add_trades", rows,
+        positions: [{ platform: "Broker Contoh", ticker: "AAA", before: "5", after: "25" }],
+      },
+    }),
+  ] });
+  await page.goto("/inbox");
+  const card = art(page, "Record 9 trades");
+  await expect(card.getByTestId("trade-row")).toHaveCount(10);
+  await expect(card.getByTestId("trade-positions")).toContainText("AAA on Broker Contoh: 5 now, 25 if every trade is recorded");
+  await expect(card.getByTestId("trade-row").nth(9)).toContainText("Sell 2.5 AAA at 1000 IDR");
+  await expect(card.getByTestId("trade-row").nth(1)).toContainText("Skipped by default");
+  await card.getByRole("button", { name: "Skip row 1: buy 2.5 AAA" }).click();
+  await expect(approveBtn(art(page, "Record 8 trades"))).toContainText("Record 8 trades, 2 skipped");
+  if (process.env.SHOT) {
+    await page.screenshot({ path: `${process.env.SHOT}/desk.png`, fullPage: true });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.screenshot({ path: `${process.env.SHOT}/phone.png`, fullPage: true });
+  }
+});
+
 const live = (page: Page) => page.locator('[aria-live="polite"]');
 const art = (page: Page, name: string) => page.getByRole("article", { name, exact: true });
 const statusOf = (page: Page, id: string) => page.locator(`#inbox-status-${id}`);

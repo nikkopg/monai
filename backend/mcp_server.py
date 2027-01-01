@@ -2,7 +2,7 @@
 MCP server — API-key-gated external tool surface (MCP-01..MCP-04, MCPW-01..03).
 
 Registers the 18 read callables in backend.tools.READ_TOOL_NAMES (MCP-02) plus
-four curated write wrappers from backend.mcp_writes (Phase 32), all with
+five curated write wrappers from backend.mcp_writes (Phase 32), all with
 hand-authored external-LLM-facing descriptions (D-05). The write wrappers are
 registered here only and never in tools.TOOLS, so the chat agent surface is
 unchanged (D-02). They only create, replace or reject pending proposals;
@@ -160,6 +160,19 @@ MCP_DESCRIPTIONS: dict[str, str] = {
         "comes from its account. date is YYYY-MM-DD, not in the future. replaces=<proposal_id> fixes a "
         "pending one. " + NEXT_STEP
     ),
+    "propose_trades": (
+        "Propose buys and sells of investments for the owner to approve, for example a whole transaction "
+        "history exported from a platform; nothing is written until approved. Up to 200 trades go in one call "
+        'as one batch: rows=[{"date": "2026-01-15", "side": "buy", "platform": "My Broker", "ticker": "AAA", '
+        '"quantity": 10, "price": 1500, "account": "Broker Cash", "cash_amount": 15000}]. Each trade updates '
+        "the holding and moves cash_amount out of (buy) or into (sell) account, so never also propose that cash "
+        "as a transaction or transfer. platform must exist (call find_platforms) and account must be an existing "
+        "liquid account (call find_accounts); ask the owner which account if the history does not say. Skip "
+        "deposits, withdrawals, dividends, cancelled and unfilled orders, and tell the owner which lines you left "
+        "out. Never guess a missing price, quantity or amount. Trades are applied by date; send same-day trades in "
+        "the order they happened. Possible duplicates and each position's units before and after are returned: "
+        "report both to the owner. To fix a pending proposal call again with replaces=<proposal_id>. " + NEXT_STEP
+    ),
     "confirm_proposal": (
         "Apply a pending proposal this MCP client created, using the 6-character code the owner reads in "
         "monai. Never guess a code. Send the code as a string. Wrong codes count: 5 wrong codes lock the "
@@ -183,7 +196,7 @@ def _as_admin(fn):
 
 
 def build_mcp() -> FastMCP:
-    """Build the FastMCP instance: 18 reads plus 4 curated writes.
+    """Build the FastMCP instance: 18 reads plus 5 curated writes.
 
     Reads come from backend.tools.READ_TOOL_NAMES (the pre-mutation snapshot,
     never TOOLS directly, since TOOLS also holds the chat propose_* tools by

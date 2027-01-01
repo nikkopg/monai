@@ -343,6 +343,188 @@
     "name": "net_worth"
   },
   {
+    "description": "Propose buys and sells of investments for the owner to approve, for example a whole transaction history exported from a platform; nothing is written until approved. Up to 200 trades go in one call as one batch: rows=[{\"date\": \"2026-01-15\", \"side\": \"buy\", \"platform\": \"My Broker\", \"ticker\": \"AAA\", \"quantity\": 10, \"price\": 1500, \"account\": \"Broker Cash\", \"cash_amount\": 15000}]. Each trade updates the holding and moves cash_amount out of (buy) or into (sell) account, so never also propose that cash as a transaction or transfer. platform must exist (call find_platforms) and account must be an existing liquid account (call find_accounts); ask the owner which account if the history does not say. Skip deposits, withdrawals, dividends, cancelled and unfilled orders, and tell the owner which lines you left out. Never guess a missing price, quantity or amount. Trades are applied by date; send same-day trades in the order they happened. Possible duplicates and each position's units before and after are returned: report both to the owner. To fix a pending proposal call again with replaces=<proposal_id>. Ask the owner for the 6-character code shown in monai, then call confirm_proposal. Never guess a code.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "replaces": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": false,
+            "description": "One buy or sell in a batch proposal (MCP propose_trades, chat propose_add_trades).\n\nLoose types on purpose: mcp_writes.propose_trade_batch validates and names the bad row.",
+            "properties": {
+              "account": {
+                "description": "Existing liquid account the cash left (buy) or reached (sell)",
+                "type": "string"
+              },
+              "asset_type": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "crypto",
+                      "idx_stock",
+                      "mutual_fund",
+                      "bond",
+                      "other"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "cash_amount": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "description": "Total cash moved, positive, in the account's own currency; rounded to 2 decimals. Includes a cash fee on a buy, is net of it on a sell"
+              },
+              "date": {
+                "description": "Trade date, YYYY-MM-DD, not in the future",
+                "type": "string"
+              },
+              "fee": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "fee_kind": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "coin",
+                      "cash"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "coin: fee in units of the asset; cash: fee in price_currency"
+              },
+              "notes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "platform": {
+                "description": "Existing investment platform name (see find_platforms)",
+                "type": "string"
+              },
+              "price": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "description": "Price per unit in price_currency, positive"
+              },
+              "price_currency": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Defaults to the existing position's currency, else the account's"
+              },
+              "quantity": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "description": "Units filled, positive, before any coin fee"
+              },
+              "side": {
+                "enum": [
+                  "buy",
+                  "sell"
+                ],
+                "type": "string"
+              },
+              "ticker": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "side",
+              "platform",
+              "ticker",
+              "quantity",
+              "price",
+              "account",
+              "cash_amount"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "type": "object"
+    },
+    "name": "propose_trades"
+  },
+  {
     "description": "Propose transactions for the owner to approve; nothing is written until approved. Single row: rows=[{\"date\": \"2026-01-15\", \"amount\": -45000, \"account\": \"Main Checking\", \"merchant\": \"Coffee Shop\"}]. Up to 500 rows (for example every line read from a statement) go in one call as one batch. amount is signed (negative = expense, positive = income); account must be an existing liquid account (call find_accounts); category, if given, must be an existing category (call list_categories); dates are YYYY-MM-DD, not in the future. Rows that look like an existing transaction or another pending row (same account and amount within 3 days) are returned in duplicates for the owner to review and are still proposed. To fix a pending proposal call again with replaces=<proposal_id>. Ask the owner for the 6-character code shown in monai, then call confirm_proposal. Never guess a code.",
     "inputSchema": {
       "additionalProperties": false,
