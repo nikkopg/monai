@@ -19,7 +19,7 @@ from typing import NoReturn
 from zoneinfo import ZoneInfo
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
@@ -610,10 +610,10 @@ def _trade_after(r: TradeRow, accounts, platforms, tickers, today: date) -> tupl
     }, []
 
 
-def propose_trade_batch(db: Session, rows: list, *, channel: str, replaces: str | None = None) -> dict:
+def propose_trade_batch(db: Session, rows: list[TradeRow], replaces: str | None = None) -> dict:
     """Validate a batch of buys and sells and create one add_trades proposal.
 
-    Shared by the MCP tool and the chat tool. Rows are stored oldest first, the order they
+    Rows are stored oldest first, the order they
     are applied in. Each position is replayed on top of its ledger, so a sell of more than
     was held is refused here, naming its row, instead of failing the approval. Raises
     BatchRefused with a fixed text.
@@ -635,13 +635,7 @@ def propose_trade_batch(db: Session, rows: list, *, channel: str, replaces: str 
     }
     errors: list[str] = []
     parsed: list[tuple[int, dict]] = []
-    for i, r in enumerate(rows):
-        try:
-            row = r if isinstance(r, TradeRow) else TradeRow.model_validate(r)
-        except ValidationError as e:  # chat passes plain dicts; name the fields, never the values
-            fields = sorted({str(x["loc"][0]) for x in e.errors() if x["loc"]})
-            errors.append(f"row {i}: missing, unknown or invalid field(s): {', '.join(fields)[:200] or 'row'}")
-            continue
+    for i, row in enumerate(rows):
         after, errs = _trade_after(row, accounts, platforms, tickers, today)
         errors += [f"row {i}: {e}" for e in errs]
         if not errs:
@@ -680,7 +674,7 @@ def propose_trade_batch(db: Session, rows: list, *, channel: str, replaces: str 
                "positions": held}
     plats = ", ".join(sorted({a["platform"] for _, a in parsed}))
     result = _create(db, "add_trades", payload, replaces,
-                     f"Record {buys} buy(s) and {len(parsed) - buys} sell(s) on {plats}", many=True, channel=channel)
+                     f"Record {buys} buy(s) and {len(parsed) - buys} sell(s) on {plats}", many=True)
     result["positions"] = held
     result["note"] = ("Rows are now sorted oldest first; duplicates are numbered in that order. Tell the owner about "
                       "every position whose 'before' is not 0: if that holding already includes these trades, "
@@ -696,7 +690,7 @@ def _units(q: Decimal) -> str:
 def propose_trades(rows: list[TradeRow], replaces: str | None = None) -> dict:
     with get_session_sync() as db:
         try:
-            return propose_trade_batch(db, rows, channel="mcp", replaces=replaces)
+            return propose_trade_batch(db, rows, replaces)
         except BatchRefused as e:
             _refuse(str(e))
 

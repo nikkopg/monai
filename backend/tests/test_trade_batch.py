@@ -1,4 +1,4 @@
-"""Batch trade proposals: MCP propose_trades and chat propose_add_trades, one shared validator.
+"""Batch trade proposals: MCP propose_trades.
 
 Synthetic values only (ZZ45 accounts, zz45- platforms, 1996 dates), on monai_test.
 """
@@ -167,16 +167,3 @@ def test_a_failure_while_applying_writes_nothing(world, client, approver_key, si
     assert r.status_code == 422 and "exceeds" in r.json()["detail"]
     assert world.holding() is None and world.z.tx_rows(world.account) == []
     assert world.load(res).status == "pending"
-
-
-def test_chat_tool_takes_plain_dicts_and_confirms_with_its_token(world, client, api_key):
-    from backend.tools import TOOLS
-    res = TOOLS["propose_add_trades"](rows=[world.row(1, "buy", 3), world.row(2, "sell", 1)])
-    world.z.proposal_ids.append(uuid.UUID(res["proposal_id"]))
-    p = world.load(res)
-    assert p.channel == "chat" and p.code is None and "next_step" not in res
-    r = client.post(f"/proposals/{p.id}/confirm", json={"token": p.token}, headers={"MONAI_API_KEY": api_key})
-    assert r.status_code == 200, r.text
-    assert world.holding().quantity == Decimal(2)
-    bad = TOOLS["propose_add_trades"](rows=[{"side": "hold"}, "junk"])
-    assert "row 0:" in bad["error"] and "side" in bad["error"] and "row 1:" in bad["error"]

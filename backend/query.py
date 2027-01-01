@@ -33,6 +33,7 @@ import contextvars
 import datetime
 import functools
 import json
+import re
 import logging
 import time
 import uuid
@@ -110,7 +111,7 @@ use the propose_* tools. These create a proposal for user approval — they do N
 change any data. The user approves or declines through the chat UI, not via the agent.
 7. You cannot edit many transactions at once. For a "fix all X" request (e.g. recategorize \
 all Gojek transactions), do not call propose_* once per row: tell the user to select them in \
-Records and use Recategorize. Several buys and sells go in one propose_add_trades call.
+Records and use Recategorize.
 8. For deletes of accounts with dependent transactions, the propose_delete_account tool \
 will refuse and return an error — relay that refusal honestly: explain the dependent count \
 and suggest the user reassign or remove those transactions first.
@@ -338,7 +339,7 @@ def _build_agent_workflow(names: frozenset[str], eff, *, extra_tools=(), extra_p
 
     llm = _get_llm()
 
-    # Tools come from the single TOOLS registry (18 read + 16 propose_*
+    # Tools come from the single TOOLS registry (18 read + 15 propose_*
     # writes); descriptions live in the functions' docstrings. A new
     # tool needs only a TOOLS entry — nothing here changes. Registry
     # order is kept so the tool-surface snapshot is stable.
@@ -600,6 +601,29 @@ def _log_failure(exc: BaseException) -> None:
     logger.warning("chat run failed: %s: %s", type(exc).__name__, exc)
 
 
+_COUNT_PREFIX = "monai's count: "
+
+
+def _with_proposal_count(text: str, tool_trace: list, created: int) -> str:
+    """The answer plus monai's own count of the turn's proposals, so a false claim by the
+    model can't pass. Added when a propose tool ran, or when the answer talks of proposing."""
+    done, tried = set(), set()
+    for s in tool_trace:
+        if s["tool"].startswith("propose_"):
+            key = _call_key(s["tool"], s["args"])
+            tried.add(key)
+            if isinstance(s["result"], dict) and s["result"].get("proposal_id"):
+                done.add(key)
+    # A model that saw the line in history may write its own: only monai's stays.
+    text = "\n".join(ln for ln in text.split("\n") if _COUNT_PREFIX.strip() not in ln).rstrip()
+    if not tried and not created and not re.search(r"\bpropos(?:ed|als?)\b", text, re.I):
+        return text
+    line = f"{created or 'no'} proposal{'' if created == 1 else 's'} created"
+    if failed := len(tried - done):
+        line += f", {failed} attempt{'' if failed == 1 else 's'} failed"
+    return f"{text}\n\n{_COUNT_PREFIX}{line}.".lstrip()
+
+
 async def _ollama_loaded(llm) -> bool | None:
     """Whether a local Ollama has this model in memory (its /api/ps list).
 
@@ -622,11 +646,13 @@ async def _ollama_loaded(llm) -> bool | None:
 
 
 async def _ollama_load(llm) -> None:
-    """Load the model into Ollama's memory (an empty prompt only loads it)."""
+    """Load the model into Ollama's memory (an empty prompt only loads it), with the run's
+    own context size: any other size makes Ollama load it a second time for the run."""
     import ollama
 
     await asyncio.wait_for(
-        ollama.AsyncClient(host=llm.base_url).generate(model=llm.model, prompt=""), 600.0)
+        ollama.AsyncClient(host=llm.base_url).generate(
+            model=llm.model, prompt="", options={"num_ctx": llm.context_window}), 600.0)
 
 
 async def agent_stream(
@@ -720,6 +746,8 @@ async def agent_stream(
         if await _ollama_loaded(llm) is False:
             yield _sse({"type": "step", "msg": "loading the model…", "stage": "loading"})
             load = asyncio.create_task(_ollama_load(llm))
+            if run is not None:
+                run.task = load  # a Stop cancels the load instead of waiting it out
             try:
                 while not load.done():
                     if not (await asyncio.wait({load}, timeout=ping_interval))[0]:
@@ -893,7 +921,7 @@ async def agent_stream(
                             ]
                             queue.put_nowait(_sse({
                                 "type": "answer",
-                                "text": answer_text,
+                                "text": _with_proposal_count(answer_text, tool_trace, len(proposals)),
                                 "trace": public_trace,
                                 "model": model,
                                 "provider": provider,

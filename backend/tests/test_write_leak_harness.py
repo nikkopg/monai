@@ -772,17 +772,6 @@ def tool_propose_add_funded_sell(authed, w, mp):
         "quantity": 1, "price": 1000, "cash_amount": 1000}, w.platform_id["A"], mid=MISSING_INT)
 
 
-def tool_propose_add_trades(authed, w, mp):  # platforms are named: A's reads like a never-existing one
-    from backend.db import get_session_sync
-    from backend.models import Platform
-
-    with get_session_sync() as db:
-        foreign = db.get(Platform, w.platform_id["A"]).name
-    tool_parity(w, "propose_add_trades", lambda n: {"rows": [{
-        "date": "1995-10-10", "side": "buy", "platform": n, "ticker": uniq_ticker(), "quantity": 1,
-        "price": 1000, "account": w.accts["B_priv"].name, "cash_amount": 1000}]}, foreign, ghost(w))
-
-
 def tool_propose_add_transaction(authed, w, mp):  # a hidden name reads like a never-existing one
     tool_parity(w, "propose_add_transaction",
                 lambda n: {"date": "1995-10-10", "amount": -5000, "account": n},
@@ -996,7 +985,7 @@ ISOLATION_CASES: list = _cases(
     tool_propose_edit_transaction, tool_propose_delete_transaction, tool_propose_edit_account,
     tool_propose_delete_account, tool_propose_add_balance_adjustment, tool_propose_edit_holding,
     tool_propose_delete_holding, tool_propose_add_holding, tool_propose_add_funded_buy,
-    tool_propose_add_funded_sell, tool_propose_add_trades, tool_propose_add_transaction, tool_propose_add_transfer,
+    tool_propose_add_funded_sell, tool_propose_add_transaction, tool_propose_add_transfer,
     tool_propose_add_account, wr04_funded_tool,
 )
 

@@ -1,5 +1,5 @@
-// A batch of buys and sells as readable lines, shared by the Inbox card (with
-// skip buttons and duplicate flags) and the chat proposal card (read-only).
+// A batch of buys and sells as readable lines for the Inbox card, with skip
+// buttons and duplicate flags.
 // Every row is shown, never a preview: approving applies all of them.
 import type { ReactNode } from "react";
 import { fmtMoney, fmtRowDate, type ProposalRow, type TradePosition } from "../lib/inbox";

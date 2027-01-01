@@ -6,6 +6,7 @@ from fastmcp.exceptions import ToolError
 
 from backend import mcp_reads, mcp_writes, scope
 from backend.mcp_writes import TxnEdit
+from backend.schemas import TradeRow
 from backend.tests.test_cross_currency_moves import zz45  # noqa: F401 — fixture
 from backend.tests.test_trade_batch import world  # noqa: F401 — fixture
 from backend.tests.leak_fixture import write_world  # noqa: F401 — fixture
@@ -73,7 +74,10 @@ def test_reads_are_scoped_to_the_caller(write_world):
         plat = mcp_reads.list_trades()["rows"][0]["platform"]
     with scope.as_user(b):
         assert plat not in {r["platform"] for r in mcp_reads.list_trades()["rows"]}
-        for call in (lambda: mcp_reads.search_ledger(account=a), lambda: mcp_reads.list_trades(platform=plat)):
+        trade = TradeRow(date="1996-03-01", side="buy", platform=plat, ticker="ZZ", quantity=1, price=1,
+                         account=w.accts["B_priv"].name, cash_amount=1)
+        for call in (lambda: mcp_reads.search_ledger(account=a), lambda: mcp_reads.list_trades(platform=plat),
+                     lambda: mcp_writes.propose_trades([trade])):
             with pytest.raises(ToolError):
                 call()
 

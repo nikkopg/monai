@@ -5,10 +5,9 @@ import Link from "next/link";
 
 import { tokens, btn, btnGhost } from "../styles";
 import ProposalDiff from "../components/ProposalDiff";
-import TradeList from "../components/TradeList";
 import TransferLine, { legCurrency } from "../components/TransferLine";
 import type { DiffRow } from "../components/ProposalDiff";
-import { hhmm, type ProposalRow, type TradePosition, type UploadMeta } from "../lib/inbox";
+import { hhmm, type UploadMeta } from "../lib/inbox";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,7 +19,7 @@ export type ServerProposal = {
   id: string;
   token?: string | null;
   operation?: string | null;
-  payload?: { operation: string; rows: DiffRow[]; attachment?: UploadMeta; positions?: TradePosition[] } | null;
+  payload?: { operation: string; rows: DiffRow[]; attachment?: UploadMeta } | null;
   expires_at?: string | null;
   status?: string | null;
   channel?: string | null; // "upload": a card for the Inbox, never token-confirmable here (39 D-22)
@@ -30,7 +29,7 @@ export type Proposal = {
   id: string;
   token: string | null;
   operation: string | null;
-  payload: { operation: string; rows: DiffRow[]; attachment?: UploadMeta; positions?: TradePosition[] } | null;
+  payload: { operation: string; rows: DiffRow[]; attachment?: UploadMeta } | null;
   expiresAt: Date | null;
   channel?: string | null;
   rejectedByStop?: boolean;
@@ -305,18 +304,6 @@ export default function ProposalCard({
 
       {xferLegs ? (
         <TransferLine legA={xferLegs.leg_a} legB={xferLegs.leg_b} showRate />
-      ) : proposal.operation === "add_trades" ? (
-        <TradeList
-          rows={rows as ProposalRow[]}
-          positions={proposal.payload?.positions}
-          extra={(i) =>
-            (rows[i] as ProposalRow).possible_duplicate && (
-              <div style={{ marginTop: 4, color: tokens.color.terracottaText, fontSize: "var(--fs-xs, 12px)" }}>
-                Possible duplicate. Skip it in the Inbox if it&apos;s already recorded.
-              </div>
-            )
-          }
-        />
       ) : (
         rows.length > 0 && <ProposalDiff rows={rows} dimColor={tokens.color.muted3} />
       )}

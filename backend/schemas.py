@@ -386,7 +386,7 @@ class FundedBuyCreate(FundedSellCreate):
 
 
 class TradeRow(BaseModel):
-    """One buy or sell in a batch proposal (MCP propose_trades, chat propose_add_trades).
+    """One buy or sell in a batch proposal (MCP propose_trades).
 
     Loose types on purpose: mcp_writes.propose_trade_batch validates and names the bad row.
     """
