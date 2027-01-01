@@ -1071,7 +1071,7 @@ def list_transactions(
         # (mirrors resolve_period's [start, end) convention).
         query = query.filter(Transaction.date < end)
     rows = (
-        query.order_by(desc(Transaction.date))
+        query.order_by(desc(Transaction.date), desc(Transaction.id))
         .offset(offset)
         .limit(min(limit, 500))
         .all()

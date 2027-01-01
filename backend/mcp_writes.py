@@ -25,14 +25,15 @@ from sqlalchemy.orm import Session
 
 from backend import scope
 from backend.db import get_session_sync
-from backend.models import AuditLog, Holding, Platform, PortfolioEvent, Proposal
+from backend.models import AuditLog, Holding, Platform, PortfolioEvent, Proposal, Transaction
 from backend.proposals import ALL_SKIPPED_MSG, transition
 from backend.schemas import TradeRow
-from backend.tools import _make_proposal, merchant_mask
+from backend.tools import _make_proposal, _tx_before, merchant_mask
 
 logger = logging.getLogger(__name__)
 
 CAPTURE_OPS = ("add_transaction", "add_transfer", "add_trades")
+MCP_OPS = (*CAPTURE_OPS, "edit_transaction")  # what an MCP client may replace or reject
 MAX_BATCH_ROWS = 500
 MAX_TRADE_ROWS = 200  # each applied trade replays its whole position
 MAX_ATTEMPTS = 5
@@ -362,8 +363,8 @@ def _supersede(db: Session, replaces: str) -> uuid.UUID:
         _refuse("No proposal with that id.")
     if old.channel != "mcp":
         _refuse("Only proposals created over MCP can be replaced; change this one in monai.")
-    if old.operation not in CAPTURE_OPS:
-        _refuse("Only transaction, transfer and trade proposals can be replaced.")
+    if old.operation not in MCP_OPS:
+        _refuse("Only transaction, transfer, trade and edit proposals can be replaced.")
     try:
         _require_pending(old)
     except HTTPException as e:
@@ -405,7 +406,7 @@ def _create(db: Session, operation: str, payload: dict, replaces: str | None, su
     old_id = _supersede_upload(db, payload["attachment"]["id"]) if upload else _supersede(db, replaces) if replaces else None
     pid, _ = _make_proposal(operation, payload, channel, db=db, supersedes_id=old_id)
     p = scope.require_proposal(db, uuid.UUID(pid))
-    flags = duplicate_flags(db, [p])[p.id]
+    flags = duplicate_flags(db, [p]).get(p.id, [])  # an edit has none
     dups = [{"row": i, "matches": f} for i, f in enumerate(flags) if f]
     if dups:
         summary += f", {len(dups)} flagged as possible duplicate(s)" if many else ", flagged as a possible duplicate"
@@ -700,6 +701,87 @@ def propose_trades(rows: list[TradeRow], replaces: str | None = None) -> dict:
             _refuse(str(e))
 
 
+class TxnEdit(BaseModel):
+    """One edit of a recorded transaction; a field left out stays as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(description="Transaction id from search_ledger or find_transactions")
+    category: str | None = None
+    merchant: str | None = None
+    amount: str | int | float | None = Field(default=None, description="Signed: negative = expense, positive = income")
+    date: str | None = Field(default=None, description="YYYY-MM-DD, not in the future")
+    account: str | None = Field(default=None, description="Move to this existing liquid account of the same currency")
+    notes: str | None = None
+
+
+def _edit_after(db: Session, r: TxnEdit, accounts, cats, today: date) -> tuple[dict, dict, list[str]]:
+    """(before, after, errors); `after` holds only the changed fields, so a late approval can't undo a newer edit."""
+    try:
+        tx = scope.require_transaction(db, r.id)
+    except scope.NotFound:
+        return {}, {}, ["no transaction with that id"]
+    if (tx.is_transfer or tx.transfer_pair_id is not None
+            or db.query(PortfolioEvent.id).filter(PortfolioEvent.transaction_id == tx.id).first()):
+        return {}, {}, ["part of a transfer, trade, coupon or balance adjustment; the owner can change it in monai"]
+    errs: list[str] = []
+    after: dict = {}
+    if r.category is not None:
+        after["category"] = cats.get(r.category.strip().casefold())
+        if after["category"] is None:
+            errs.append("unknown category, call list_categories")
+    if r.amount is not None:
+        amount = _parse_amount(r.amount)
+        if not amount:
+            errs.append("amount must be a non-zero number with at most 2 decimals")
+        after["amount"] = str(amount)
+    if r.date is not None:
+        errs += [e for e in (_date_error(r.date, today),) if e]
+        after["date"] = r.date
+    if r.account is not None:
+        acct, err = _resolve_account(accounts, r.account)
+        if err:
+            errs.append(err)
+        elif acct[2] != tx.currency:
+            errs.append("that account has another currency")
+        elif tx.account.owner_user_id != scope.current_user_id():
+            errs.append("only the account's owner can move its transactions")
+        else:
+            after["account"] = acct[1]
+    for field, limit in (("merchant", _MERCHANT_MAX), ("notes", None)):
+        value = getattr(r, field)
+        if value is not None:
+            errs += [e for e in (_text_error(field, value, limit),) if e]
+            after[field] = _clean_text(value, None)
+    if not after and not errs:
+        errs.append("nothing to change")
+    return {**_tx_before(db, tx), "account": tx.account.name}, after, errs
+
+
+@_safe
+def propose_transaction_edits(rows: list[TxnEdit], replaces: str | None = None) -> dict:
+    if not rows or len(rows) > MAX_TRADE_ROWS:
+        _refuse(f"Send 1 to {MAX_TRADE_ROWS} edits per call.")
+    if len({r.id for r in rows}) != len(rows):
+        _refuse("Nothing was proposed. Each transaction id may appear only once.")
+    today = datetime.now(_JAKARTA).date()
+    errors, out = [], []
+    with get_session_sync() as db:
+        accounts, cats = _load_refs(db)
+        for i, r in enumerate(rows):
+            before, after, errs = _edit_after(db, r, accounts, cats, today)
+            errors += [f"row {i}: {e}" for e in errs]
+            out.append({"id": r.id, "before": before, "after": after})
+        if errors:
+            more = f", and {len(errors) - 20} more" if len(errors) > 20 else ""
+            _refuse("Nothing was proposed. Fix these rows (numbered from 0) and call again: "
+                    + "; ".join(errors[:20]) + more)
+        result = _create(db, "edit_transaction", {"operation": "edit_transaction", "rows": out}, replaces,
+                         f"Edit {len(out)} transaction(s)", many=True)
+    return {**result, "changes": [{"id": o["id"], "before": {k: o["before"][k] for k in o["after"]},
+                                   "after": o["after"]} for o in out]}
+
+
 @_safe
 def propose_transactions(rows: list[TxnRow], replaces: str | None = None) -> dict:
     with get_session_sync() as db:
@@ -774,8 +856,8 @@ def reject_proposal(proposal_id: str) -> dict:
             _refuse("No proposal with that id.")
         if p.channel != "mcp":
             _refuse("This proposal was not created over MCP; reject this in monai.")
-        if p.operation not in CAPTURE_OPS:
-            _refuse("Only transaction, transfer and trade proposals can be rejected over MCP; reject this in monai.")
+        if p.operation not in MCP_OPS:
+            _refuse("Only transaction, transfer, trade and edit proposals can be rejected over MCP; reject this in monai.")
         if p.status != "pending":
             _refuse(f"This proposal is already {p.status}.")
         transition(p, "rejected")  # locked proposals may be rejected too
@@ -853,6 +935,8 @@ def _confirm_with_code(db: Session, pid: uuid.UUID, code_norm: str) -> dict:
     elif op == "add_trades":
         n = len(rows) - skipped
         msg = f"Applied: recorded {n} trade{'' if n == 1 else 's'} ({skipped} skipped)"
+    elif op == "edit_transaction":
+        msg = f"Applied: edited {len(rows)} transaction{'' if len(rows) == 1 else 's'}"
     else:
         n = len(rows) - skipped
         msg = f"Applied: added {n} transaction{'' if n == 1 else 's'} ({skipped} skipped)"
@@ -878,6 +962,7 @@ WRITE_TOOLS = {
     "propose_transactions": propose_transactions,
     "propose_transfer": propose_transfer,
     "propose_trades": propose_trades,
+    "propose_transaction_edits": propose_transaction_edits,
     "confirm_proposal": confirm_proposal,
     "reject_proposal": reject_proposal,
 }

@@ -71,6 +71,21 @@ test("a trade batch lists every trade, warns about held positions and skips a ro
   }
 });
 
+test("a batch of edits shows every transaction and only the fields that change", async ({ page }) => {
+  const before = { date: "2026-10-06", amount: "-120000.00", currency: "IDR", account_id: 1, category: "Food", notes: "old" };
+  const rows = Array.from({ length: 7 }, (_, i) => ({
+    id: 200 + i, before: { ...before, merchant: `Toko ${i}` }, after: { category: "Groceries" },
+  }));
+  await mockInbox(page, { list: [proposal({ operation: "edit_transaction", payload: { operation: "edit_transaction", rows } })] });
+  await page.goto("/inbox");
+  const items = page.getByTestId("inbox-edits").getByRole("listitem");
+  await expect(items).toHaveCount(7);
+  await expect(items.nth(6)).toContainText("Toko 6");
+  await expect(items.nth(6)).toContainText("category: Food → Groceries");
+  await expect(items.nth(6)).not.toContainText("notes");
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/edits.png`, fullPage: true });
+});
+
 const live = (page: Page) => page.locator('[aria-live="polite"]');
 const art = (page: Page, name: string) => page.getByRole("article", { name, exact: true });
 const statusOf = (page: Page, id: string) => page.locator(`#inbox-status-${id}`);

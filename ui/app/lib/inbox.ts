@@ -611,6 +611,8 @@ export function recordsHref(p: InboxProposal, accounts: ReadonlyMap<number, Inbo
     } else if (p.operation === "edit_transaction" || p.operation === "delete_transaction") {
       addAccount(r.before?.account_id);
       addDay(r.before?.date);
+      if (r.after?.account) addAccount(r.after.account);
+      addDay(r.after?.date);
     } else if (p.operation === "add_balance_adjustment") {
       addAccount(r.account_id);
     }

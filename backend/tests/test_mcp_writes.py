@@ -769,11 +769,11 @@ def test_cap_blocks_even_a_correct_code(db_session, wallets, mcp_proposal):
     assert row.status == "pending" and row.failed_attempts == 0 and _tx_count(db_session, w.id) == 0
 
 
-def test_confirm_is_not_an_agent_tool_and_write_tools_are_exactly_five():
+def test_confirm_is_not_an_agent_tool_and_write_tools_are_exactly_six():
     from backend import tools
     assert "confirm_proposal" not in tools.TOOLS and "confirm_proposal" not in tools.READ_TOOL_NAMES
     assert list(inspect.signature(mcp_writes.confirm_proposal).parameters) == ["proposal_id", "code"]
-    assert set(mcp_writes.WRITE_TOOLS) == {"propose_transactions", "propose_transfer", "propose_trades", "confirm_proposal", "reject_proposal"}
+    assert set(mcp_writes.WRITE_TOOLS) == {"propose_transactions", "propose_transfer", "propose_trades", "propose_transaction_edits", "confirm_proposal", "reject_proposal"}
 
 
 # ---------------------------------------------------------------------------

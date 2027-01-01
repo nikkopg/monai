@@ -284,11 +284,11 @@
     "name": "find_transactions"
   },
   {
-    "description": "find_platforms(name: str | None = None, limit: int = 10) -> dict\nSearch/filter investment platforms and return their ids, names, and kinds,\nso the agent can resolve a platform name (e.g. \"bibit\") to a concrete\nplatform_id before calling propose_add_holding. Rows are ordered by name.",
+    "description": "find_platforms(name: str | None = None, limit: int = 50) -> dict\nSearch/filter investment platforms and return their ids, names, and kinds,\nso the agent can resolve a platform name (e.g. \"bibit\") to a concrete\nplatform_id before calling propose_add_holding. Rows are ordered by name.",
     "fn_schema": {
       "properties": {
         "limit": {
-          "default": 10,
+          "default": 50,
           "title": "Limit",
           "type": "integer"
         },
@@ -311,11 +311,11 @@
     "name": "find_platforms"
   },
   {
-    "description": "find_accounts(name: str | None = None, limit: int = 10) -> dict\nSearch/filter accounts and return their ids, names, types, and\ncurrencies, so the agent can resolve an account name (e.g. \"BCA\") to a\nconcrete account_id before calling propose_edit_account/propose_delete_account.\nRows are ordered by name.",
+    "description": "find_accounts(name: str | None = None, limit: int = 50) -> dict\nSearch/filter accounts and return their ids, names, types, and\ncurrencies, so the agent can resolve an account name (e.g. \"BCA\") to a\nconcrete account_id before calling propose_edit_account/propose_delete_account.\nRows are ordered by name.",
     "fn_schema": {
       "properties": {
         "limit": {
-          "default": 10,
+          "default": 50,
           "title": "Limit",
           "type": "integer"
         },
@@ -353,18 +353,9 @@
     "name": "monthly_trend"
   },
   {
-    "description": "account_balances(period_start=None, period_end=None) -> dict\nPer-account current_balance (all-time) + period_net (scoped) — CASH-03/D-04.\n\nperiod_start/period_end: an already-resolved [start_inclusive, end_exclusive)\ntuple, e.g. from resolve_period() called once by the caller (Plan 03 endpoint).\nThis function does NOT call resolve_period itself. current_balance sums ALL\nof an account's transactions regardless of period — transfers INCLUDED, a\ntransfer moves real money between accounts and the derived balance must\nreflect it (Finding 2 / Phase 16 UAT#3; matches the unfiltered SUM that\napply_add_balance_adjustment reconciles against). period_net sums only the\nin-period NON-transfer rows (cashflow/net-income semantics). Accounts with\nzero transactions appear with 0/0 (LEFT JOIN).\nIf the result has fx_note, repeat it in your answer.",
+    "description": "account_balances() -> dict\nEvery account's current balance (all its records, transfers included)\nplus period_net, its all-time income minus expenses without transfers.\nIf the result has fx_note, repeat it in your answer.",
     "fn_schema": {
-      "properties": {
-        "period_end": {
-          "default": null,
-          "title": "Period End"
-        },
-        "period_start": {
-          "default": null,
-          "title": "Period Start"
-        }
-      },
+      "properties": {},
       "title": "account_balances",
       "type": "object"
     },

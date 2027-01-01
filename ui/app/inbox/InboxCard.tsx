@@ -895,13 +895,26 @@ export default function InboxCard({
                 more coupons.
               </p>
             )}
-            {(op === "edit_transaction" || op === "delete_transaction") && (
+            {op === "edit_transaction" && rows.length > 1 && (
+              // A batch shows every edit with its transaction: the shared diff stops at five rows.
+              <ol data-testid="inbox-edits" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {rows.map((r, i) => (
+                  <li key={i} style={{ padding: "10px 0", borderTop: i > 0 ? `1px solid ${c.borderInner}` : undefined }}>
+                    <TargetLine before={r.before} accounts={accounts} />
+                    <ProposalDiff rows={[r]} />
+                  </li>
+                ))}
+              </ol>
+            )}
+            {((op === "edit_transaction" && rows.length === 1) || op === "delete_transaction") && (
               <TargetLine before={rows[0]?.before} accounts={accounts} />
             )}
-            <ProposalDiff
-              rows={rows.map(({ duplicates: _d, skip: _s, ...diffRow }) => diffRow)}
-              dimColor={tokens.color.muted3}
-            />
+            {!(op === "edit_transaction" && rows.length > 1) && (
+              <ProposalDiff
+                rows={rows.map(({ duplicates: _d, skip: _s, ...diffRow }) => diffRow)}
+                dimColor={tokens.color.muted3}
+              />
+            )}
           </>
         )}
       </div>

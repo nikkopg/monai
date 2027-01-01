@@ -1,18 +1,9 @@
 [
   {
-    "description": "Per-account current balance (all-time) plus period_net (scoped to an already-resolved [period_start, period_end) window). Transfers excluded from both sums. Accounts with no transactions appear with 0/0. If the result has fx_note, repeat it in your answer.",
+    "description": "Every account's current balance (all its records, transfers included) plus period_net, its all-time income minus expenses without transfers. Accounts with no transactions appear with 0/0. If the result has fx_note, repeat it in your answer.",
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {
-        "period_end": {
-          "default": null,
-          "title": "Period End"
-        },
-        "period_start": {
-          "default": null,
-          "title": "Period Start"
-        }
-      },
+      "properties": {},
       "type": "object"
     },
     "name": "account_balances"
@@ -140,7 +131,7 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "default": 10,
+          "default": 50,
           "type": "integer"
         },
         "name": {
@@ -165,7 +156,7 @@
       "additionalProperties": false,
       "properties": {
         "limit": {
-          "default": 10,
+          "default": 50,
           "type": "integer"
         },
         "name": {
@@ -298,6 +289,104 @@
     "name": "list_categories"
   },
   {
+    "description": "Status of proposals made over MCP, newest first: pending, confirmed, rejected, expired or superseded. Pass proposal_id to check one. Use it to see whether the owner approved; it never returns a code.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 20,
+          "type": "integer"
+        },
+        "proposal_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_proposals"
+  },
+  {
+    "description": "Recorded buys, sells and dividends, newest first, plus positions that were fully sold. Filter by platform name, ticker and YYYY-MM-DD dates (end inclusive); page with limit (max 200) and offset until total is reached. Call it before propose_trades, and leave out trades already recorded.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "end_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer"
+        },
+        "platform": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "start_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ticker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_trades"
+  },
+  {
     "description": "Month-over-month income/expense/net for the last N months (months clamped to a minimum of 6; a rolling window, not a calendar-year bound). Transfers excluded. Rows hold every full month of the window plus the current month so far, with zeros for an empty month; each row has top_categories (top 5 groups) and `window` names the months. If the result has fx_note, repeat it in your answer.",
     "inputSchema": {
       "additionalProperties": false,
@@ -334,7 +423,7 @@
     "name": "net_total"
   },
   {
-    "description": "Single trustworthy net worth = liquid accounts + investment platforms, each counted exactly once. Returns total, liquid_total, investment_total, liquid_accounts, investment_groups, accounts_covered, accounts_total. If the result has fx_note, repeat it in your answer.",
+    "description": "Single trustworthy net worth = liquid accounts + investment platforms, each counted exactly once. Returns total, liquid_total, investment_total, liquid_accounts, investment_groups, accounts_covered, accounts_total. investment_groups lists every holding per platform with quantity, cost, value, realized and unrealized profit or loss and price freshness: use it for 'how are my investments doing?'. If the result has fx_note, repeat it in your answer.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -523,6 +612,122 @@
       "type": "object"
     },
     "name": "propose_trades"
+  },
+  {
+    "description": "Propose changes to recorded transactions for the owner to approve, for example recategorizing many: rows=[{\"id\": 123, \"category\": \"Groceries\"}]. Get ids from search_ledger and send only the fields that change; up to 200 rows, approved all together. category and account must already exist. Transfers, trades, coupons and balance adjustments cannot be edited here. To fix a pending proposal call again with replaces=<proposal_id>. Ask the owner for the 6-character code shown in monai, then call confirm_proposal. Never guess a code.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "replaces": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rows": {
+          "items": {
+            "additionalProperties": false,
+            "description": "One edit of a recorded transaction; a field left out stays as it is.",
+            "properties": {
+              "account": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Move to this existing liquid account of the same currency"
+              },
+              "amount": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Signed: negative = expense, positive = income"
+              },
+              "category": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "YYYY-MM-DD, not in the future"
+              },
+              "id": {
+                "description": "Transaction id from search_ledger or find_transactions",
+                "type": "integer"
+              },
+              "merchant": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "notes": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "type": "object"
+    },
+    "name": "propose_transaction_edits"
   },
   {
     "description": "Propose transactions for the owner to approve; nothing is written until approved. Single row: rows=[{\"date\": \"2026-01-15\", \"amount\": -45000, \"account\": \"Main Checking\", \"merchant\": \"Coffee Shop\"}]. Up to 500 rows (for example every line read from a statement) go in one call as one batch. amount is signed (negative = expense, positive = income); account must be an existing liquid account (call find_accounts); category, if given, must be an existing category (call list_categories); dates are YYYY-MM-DD, not in the future. Rows that look like an existing transaction or another pending row (same account and amount within 3 days) are returned in duplicates for the owner to review and are still proposed. To fix a pending proposal call again with replaces=<proposal_id>. Ask the owner for the 6-character code shown in monai, then call confirm_proposal. Never guess a code.",
@@ -728,6 +933,112 @@
       "type": "object"
     },
     "name": "reject_proposal"
+  },
+  {
+    "description": "Every ledger record the owner can see, newest first, including transfers, the cash side of trades and balance adjustments, which find_transactions hides. Filter by text (merchant or notes), account name, category (with subcategories), kind (expense | income | transfer), amount_min and amount_max (size, ignoring sign) and YYYY-MM-DD dates (end inclusive). Amounts are in each row's own currency: never add different currencies together, and use the total tools for totals. Page with limit (max 200) and next_offset until it is null.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "amount_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "amount_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "end_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "type": "integer"
+        },
+        "start_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "name": "search_ledger"
   },
   {
     "description": "Compare category spending before vs. after the earliest 'buy' event for a given ticker in portfolio_events, using equal-length before/after windows. Returns a structured error if no buy event exists for the ticker, or if the purchase date is today/future (no 'after' window yet). If the result has fx_note, repeat it in your answer.",
