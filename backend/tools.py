@@ -723,6 +723,14 @@ def account_balances(period_start=None, period_end=None) -> dict:
             "fx_note": next((r["fx_note"] for r in rows if r["fx_note"]), None)}
 
 
+def account_balances_tool() -> dict:
+    """Every account's current balance (all its records, transfers included)
+    plus period_net, its all-time income minus expenses without transfers.
+    If the result has fx_note, repeat it in your answer.
+    """
+    return account_balances()  # its date arguments are for the cashflow page and take dates, not text
+
+
 def net_worth(db=None) -> dict:
     """Single trustworthy net worth = liquid accounts + investment platforms,
     each real account/holding counted exactly once (NW-01, D-01/D-03/D-04).
@@ -869,7 +877,7 @@ def find_transactions(
         "SELECT id, date, amount, category, " + _MERCHANT + ", account_id, currency, amount_idr "
         "FROM cashflow_transactions WHERE "
         + " AND ".join(clauses) + _date_clause(s, e, p) +
-        " ORDER BY date DESC LIMIT :lim"
+        " ORDER BY date DESC, id DESC LIMIT :lim"
     )
     with engine.connect() as c:
         _flow_fx(c, s, e)  # fill what it can; never refuses (D-20): amount_idr is None on a gap
@@ -885,7 +893,7 @@ def find_transactions(
                   len(usd), sum(1 for x in usd if x["amount_idr"] is None))
 
 
-def find_platforms(name: str | None = None, limit: int = 10) -> dict:
+def find_platforms(name: str | None = None, limit: int = 50) -> dict:
     """Search/filter investment platforms and return their ids, names, and kinds,
     so the agent can resolve a platform name (e.g. "bibit") to a concrete
     platform_id before calling propose_add_holding. Rows are ordered by name.
@@ -904,7 +912,7 @@ def find_platforms(name: str | None = None, limit: int = 10) -> dict:
     return {"tool": "find_platforms", "rows": rows}
 
 
-def find_accounts(name: str | None = None, limit: int = 10) -> dict:
+def find_accounts(name: str | None = None, limit: int = 50) -> dict:
     """Search/filter accounts and return their ids, names, types, and
     currencies, so the agent can resolve an account name (e.g. "BCA") to a
     concrete account_id before calling propose_edit_account/propose_delete_account.
@@ -1259,7 +1267,7 @@ TOOLS = {
     "find_platforms": find_platforms,
     "find_accounts": find_accounts,
     "monthly_trend": monthly_trend,
-    "account_balances": account_balances,
+    "account_balances": account_balances_tool,
     "net_worth": net_worth_tool,
     "recurring_charges": recurring_charges,
     "compare_periods": compare_periods,
@@ -1325,6 +1333,18 @@ def _unknown_account(tool: str, name: str) -> dict:
 
 def _no_liquid_account(tool: str, name: str) -> dict:
     return {"tool": tool, "error": f"No single liquid account is called '{name}'; call find_accounts for its exact name"}
+
+
+def _known_category(name: str) -> str | None:
+    """The stored spelling of a category, or None: confirm would file an unknown one as Uncategorized."""
+    from backend.mcp_writes import _load_refs  # lazy: it imports this module
+
+    with get_session_sync() as db:
+        return _load_refs(db)[1].get(name.strip().casefold())
+
+
+def _unknown_category(tool: str, name: str) -> dict:
+    return {"tool": tool, "error": f"No category is called '{name}'; call list_categories for its exact name"}
 
 
 def _holding_currency_for(ticker: str, platform_id: int) -> str | None:
@@ -1473,6 +1493,9 @@ def propose_add_transaction(
     if ref is None:
         return _unknown_account("propose_add_transaction", account)
     account, currency = ref
+    if category and not (known := _known_category(category)):
+        return _unknown_category("propose_add_transaction", category)
+    category = known if category else None
     after = {
         "date": date,
         "amount": str(Decimal(str(amount))),
@@ -1507,9 +1530,11 @@ def propose_edit_transaction(
             return {"tool": "propose_edit_transaction", "error": str(e)}
         before = _tx_before(db, tx)
 
-    after = {**before}
+    after = {}  # only what changes: a late approval must not undo a newer edit
     if category is not None:
-        after["category"] = category
+        after["category"] = _known_category(category)
+        if after["category"] is None:
+            return _unknown_category("propose_edit_transaction", category)
     if merchant is not None:
         after["merchant"] = merchant
     if amount is not None:
@@ -1773,7 +1798,7 @@ def propose_edit_holding(
             return {"tool": "propose_edit_holding", "error": str(e)}
         before = _holding_to_dict(h)
 
-    after = {**before}
+    after = {}  # only what changes: a late approval must not undo a newer edit
     if quantity is not None:
         after["quantity"] = str(Decimal(str(quantity)))
     if avg_cost is not None:

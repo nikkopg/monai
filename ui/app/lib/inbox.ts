@@ -32,7 +32,12 @@ export type ProposalRow = {
   skip_default?: boolean;
   /** Upload rows whose category came from the owner's merchant history; the owner's edit clears it. */
   category_suggested?: boolean;
+  /** Trade rows flagged when proposed; the chat card shows it, the Inbox uses the live `duplicates`. */
+  possible_duplicate?: boolean;
 };
+
+/** payload.positions on an add_trades proposal: units held when it was proposed, and after every row. */
+export type TradePosition = { platform: string; ticker: string; before: string; after: string };
 
 /** payload.attachment on a channel "upload" proposal (backend/mcp_writes.py); built by code, never by the model. */
 export type UploadMeta = {
@@ -51,7 +56,7 @@ export type UploadMeta = {
 export type InboxProposal = {
   id: string;
   operation: string;
-  payload: { operation?: string; rows: ProposalRow[]; attachment?: UploadMeta };
+  payload: { operation?: string; rows: ProposalRow[]; attachment?: UploadMeta; positions?: TradePosition[] };
   status: string;
   expires_at: string;
   created_at: string;
@@ -123,6 +128,10 @@ export function changesExisting(operation: string): boolean {
   return /^(edit|delete|rename|merge)_/.test(operation) || operation === "add_balance_adjustment";
 }
 
+/** Batches whose rows the owner can skip one by one. */
+export const isSkippable = (operation: string): boolean =>
+  operation === "add_transaction" || operation === "add_trades";
+
 const FIXED_LABEL: Record<string, string> = {
   add_transfer: "Add 1 transfer",
   add_account: "Add account",
@@ -141,6 +150,7 @@ const FIXED_LABEL: Record<string, string> = {
 
 // Counted verbs: "<Verb> N transaction(s)".
 const COUNTED_VERB: Record<string, string> = {
+  add_trades: "Record",
   add_transaction: "Add",
   edit_transaction: "Edit",
   delete_transaction: "Delete",
@@ -151,7 +161,9 @@ function effectPhrase(operation: string, rows: ProposalRow[]): string | null {
   const verb = COUNTED_VERB[operation];
   if (verb) {
     const n = included(rows);
-    return `${verb} ${n} ${plural(n, "transaction", "transactions")}`;
+    return operation === "add_trades"
+      ? `${verb} ${n} ${plural(n, "trade", "trades")}`
+      : `${verb} ${n} ${plural(n, "transaction", "transactions")}`;
   }
   return FIXED_LABEL[operation] ?? null;
 }
@@ -161,7 +173,7 @@ export function approveLabel(operation: string, rows: ProposalRow[]): string {
   const base = effectPhrase(operation, rows);
   if (base === null) return "Apply this change";
   const k = skippedCount(rows);
-  return operation === "add_transaction" && k >= 1 ? `${base}, ${k} skipped` : base;
+  return isSkippable(operation) && k >= 1 ? `${base}, ${k} skipped` : base;
 }
 
 const enGbList = new Intl.ListFormat("en-GB"); // "A, B and C"
@@ -196,7 +208,7 @@ export function cardTitle(operation: string, rows: ProposalRow[]): string {
 
 /** Footer shown on an approved card. */
 export function approvedFooter(operation: string, rows: ProposalRow[]): string {
-  if (operation !== "add_transaction") return "Applied.";
+  if (!isSkippable(operation)) return "Applied.";
   const k = skippedCount(rows);
   return k >= 1 ? `${included(rows)} added, ${k} skipped` : `${included(rows)} added`;
 }
@@ -330,6 +342,9 @@ export function proposalFlagText(flag: Extract<DuplicateFlag, { kind: "proposal"
 }
 
 export function skipAriaLabel(index: number, row: ProposalRow): string {
+  if (row.after?.side) {
+    return `${row.skip === true ? "Include" : "Skip"} row ${index + 1}: ${row.after.side} ${row.after.quantity} ${row.after.ticker}`;
+  }
   const merchant = row.after?.merchant;
   const who = typeof merchant === "string" && merchant !== "" ? merchant : "no merchant";
   return `${row.skip === true ? "Include" : "Skip"} row ${index + 1}: ${who}, ${fmtSigned(
@@ -369,13 +384,13 @@ export function serverOffset(dateHeader: string | null, localNowMs: number): num
 }
 
 /**
- * Inbox default (261121-kwu): an add_transaction row that matches an existing
+ * Inbox default (261121-kwu): an add_transaction or add_trades row that matches an existing
  * ledger record, and that the owner has not decided on, starts skipped. Flags
  * against other proposals stay advisory. `skip_default` marks the rows Approve
  * must save as skipped first, so the server writes exactly what the card shows.
  */
 export function defaultSkipLedgerDuplicates(p: InboxProposal): InboxProposal {
-  if (p.operation !== "add_transaction") return p;
+  if (!isSkippable(p.operation)) return p;
   const rows = p.payload.rows ?? [];
   const undecidedLedgerDup = (r: ProposalRow) =>
     r.skip == null && (r.duplicates ?? []).some((f) => f.kind === "transaction");
@@ -584,6 +599,10 @@ export function recordsHref(p: InboxProposal, accounts: ReadonlyMap<number, Inbo
       if (r.skip) continue;
       addAccount(r.after?.account);
       addDay(r.after?.date);
+    } else if (p.operation === "add_trades") {
+      if (r.skip) continue;
+      addAccount(r.after?.source_account_name);
+      addDay(r.after?.date);
     } else if (p.operation === "add_transfer") {
       const legs = r.after as { leg_a?: Record<string, unknown>; leg_b?: Record<string, unknown> } | null;
       addAccount(legs?.leg_a?.account);
@@ -592,6 +611,8 @@ export function recordsHref(p: InboxProposal, accounts: ReadonlyMap<number, Inbo
     } else if (p.operation === "edit_transaction" || p.operation === "delete_transaction") {
       addAccount(r.before?.account_id);
       addDay(r.before?.date);
+      if (r.after?.account) addAccount(r.after.account);
+      addDay(r.after?.date);
     } else if (p.operation === "add_balance_adjustment") {
       addAccount(r.account_id);
     }

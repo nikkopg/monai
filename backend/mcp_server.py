@@ -2,7 +2,8 @@
 MCP server — API-key-gated external tool surface (MCP-01..MCP-04, MCPW-01..03).
 
 Registers the 18 read callables in backend.tools.READ_TOOL_NAMES (MCP-02) plus
-four curated write wrappers from backend.mcp_writes (Phase 32), all with
+the MCP-only reads in backend.mcp_reads and six curated write wrappers from
+backend.mcp_writes (Phase 32), all with
 hand-authored external-LLM-facing descriptions (D-05). The write wrappers are
 registered here only and never in tools.TOOLS, so the chat agent surface is
 unchanged (D-02). They only create, replace or reject pending proposals;
@@ -21,6 +22,7 @@ from fastmcp import FastMCP
 
 from backend import scope, users
 from backend.mcp_writes import NEXT_STEP, WRITE_TOOLS
+from backend.mcp_reads import MCP_READS
 from backend.tools import PERIODS, READ_TOOL_NAMES, TOOLS
 
 
@@ -95,9 +97,8 @@ MCP_DESCRIPTIONS: dict[str, str] = {
         + _FX_HELP
     ),
     "account_balances": (
-        "Per-account current balance (all-time) plus period_net (scoped to an already-resolved "
-        "[period_start, period_end) window). Transfers excluded from both sums. Accounts with no "
-        "transactions appear with 0/0."
+        "Every account's current balance (all its records, transfers included) plus period_net, its all-time "
+        "income minus expenses without transfers. Accounts with no transactions appear with 0/0."
         + _FX_HELP
     ),
     "list_categories": (
@@ -116,7 +117,9 @@ MCP_DESCRIPTIONS: dict[str, str] = {
     "net_worth": (
         "Single trustworthy net worth = liquid accounts + investment platforms, each "
         "counted exactly once. Returns total, liquid_total, investment_total, "
-        "liquid_accounts, investment_groups, accounts_covered, accounts_total."
+        "liquid_accounts, investment_groups, accounts_covered, accounts_total. investment_groups lists every "
+        "holding per platform with quantity, cost, value, realized and unrealized profit or loss and price "
+        "freshness: use it for 'how are my investments doing?'."
         + _FX_HELP
     ),
     "recurring_charges": (
@@ -160,6 +163,43 @@ MCP_DESCRIPTIONS: dict[str, str] = {
         "comes from its account. date is YYYY-MM-DD, not in the future. replaces=<proposal_id> fixes a "
         "pending one. " + NEXT_STEP
     ),
+    "propose_trades": (
+        "Propose buys and sells of investments for the owner to approve, for example a whole transaction "
+        "history exported from a platform; nothing is written until approved. Up to 200 trades go in one call "
+        'as one batch: rows=[{"date": "2026-01-15", "side": "buy", "platform": "My Broker", "ticker": "AAA", '
+        '"quantity": 10, "price": 1500, "account": "Broker Cash", "cash_amount": 15000}]. Each trade updates '
+        "the holding and moves cash_amount out of (buy) or into (sell) account, so never also propose that cash "
+        "as a transaction or transfer. platform must exist (call find_platforms) and account must be an existing "
+        "liquid account (call find_accounts); ask the owner which account if the history does not say. Skip "
+        "deposits, withdrawals, dividends, cancelled and unfilled orders, and tell the owner which lines you left "
+        "out. Never guess a missing price, quantity or amount. Trades are applied by date; send same-day trades in "
+        "the order they happened. Possible duplicates and each position's units before and after are returned: "
+        "report both to the owner. To fix a pending proposal call again with replaces=<proposal_id>. " + NEXT_STEP
+    ),
+    "list_trades": (
+        "Recorded buys, sells and dividends, newest first, plus positions that were fully sold. Filter by "
+        "platform name, ticker and YYYY-MM-DD dates (end inclusive); page with limit (max 200) and offset until "
+        "total is reached. Call it before propose_trades, and leave out trades already recorded."
+    ),
+    "search_ledger": (
+        "Every ledger record the owner can see, newest first, including transfers, the cash side of trades and "
+        "balance adjustments, which find_transactions hides. Filter by text (merchant or notes), account name, "
+        "category (with subcategories), kind (expense | income | transfer), amount_min and amount_max (size, "
+        "ignoring sign) and YYYY-MM-DD dates (end inclusive). Amounts are in each row's own currency: never add "
+        "different currencies together, and use the total tools for totals. Page with limit (max 200) and "
+        "next_offset until it is null."
+    ),
+    "list_proposals": (
+        "Status of proposals made over MCP, newest first: pending, confirmed, rejected, expired or superseded. "
+        "Pass proposal_id to check one. Use it to see whether the owner approved; it never returns a code."
+    ),
+    "propose_transaction_edits": (
+        "Propose changes to recorded transactions for the owner to approve, for example recategorizing many: "
+        'rows=[{"id": 123, "category": "Groceries"}]. Get ids from search_ledger and send only the fields that '
+        "change; up to 200 rows, approved all together. category and account must already exist. Transfers, trades, "
+        "coupons and balance adjustments cannot be edited here. To fix a pending proposal call again with "
+        "replaces=<proposal_id>. " + NEXT_STEP
+    ),
     "confirm_proposal": (
         "Apply a pending proposal this MCP client created, using the 6-character code the owner reads in "
         "monai. Never guess a code. Send the code as a string. Wrong codes count: 5 wrong codes lock the "
@@ -183,7 +223,7 @@ def _as_admin(fn):
 
 
 def build_mcp() -> FastMCP:
-    """Build the FastMCP instance: 18 reads plus 4 curated writes.
+    """Build the FastMCP instance: 18 shared reads, 3 MCP-only reads, 6 curated writes.
 
     Reads come from backend.tools.READ_TOOL_NAMES (the pre-mutation snapshot,
     never TOOLS directly, since TOOLS also holds the chat propose_* tools by
@@ -194,6 +234,6 @@ def build_mcp() -> FastMCP:
     for name in READ_TOOL_NAMES:
         fn = TOOLS[name]
         mcp.tool(name=name, description=MCP_DESCRIPTIONS.get(name, fn.__doc__ or name))(_as_admin(fn))
-    for name, fn in WRITE_TOOLS.items():
+    for name, fn in {**MCP_READS, **WRITE_TOOLS}.items():
         mcp.tool(name=name, description=MCP_DESCRIPTIONS[name])(_as_admin(fn))
     return mcp

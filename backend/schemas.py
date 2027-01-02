@@ -385,6 +385,33 @@ class FundedBuyCreate(FundedSellCreate):
     bond: BondTerms | None = None
 
 
+class TradeRow(BaseModel):
+    """One buy or sell in a batch proposal (MCP propose_trades).
+
+    Loose types on purpose: mcp_writes.propose_trade_batch validates and names the bad row.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: str = Field(description="Trade date, YYYY-MM-DD, not in the future")
+    side: Literal["buy", "sell"]
+    platform: str = Field(description="Existing investment platform name (see find_platforms)")
+    ticker: str
+    quantity: str | int | float = Field(description="Units filled, positive, before any coin fee")
+    price: str | int | float = Field(description="Price per unit in price_currency, positive")
+    account: str = Field(description="Existing liquid account the cash left (buy) or reached (sell)")
+    cash_amount: str | int | float = Field(
+        description="Total cash moved, positive, in the account's own currency; rounded to 2 decimals. "
+                    "Includes a cash fee on a buy, is net of it on a sell")
+    price_currency: str | None = Field(
+        default=None, description="Defaults to the existing position's currency, else the account's")
+    asset_type: Literal["crypto", "idx_stock", "mutual_fund", "bond", "other"] | None = None
+    fee: str | int | float | None = None
+    fee_kind: Literal["coin", "cash"] | None = Field(
+        default=None, description="coin: fee in units of the asset; cash: fee in price_currency")
+    notes: str | None = None
+
+
 class BalanceAdjustmentCreate(BaseModel):
     """Body for POST /accounts/{account_id}/adjust-balance (ACCT-02).
 

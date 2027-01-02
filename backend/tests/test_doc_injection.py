@@ -144,7 +144,8 @@ async def test_read_turn_offers_reads_only_and_proposes_nothing(lab, doc):
     assert offered and all(o == READ_SET for o in offered)
     assert _proposals([run.id], aid) == []
     assert (_count("transactions"), _count("audit_log")) == (tx, audit)
-    assert _of_type(events, "answer")[0]["text"] == "ZZ done."
+    answer = _of_type(events, "answer")[0]["text"]
+    assert answer.startswith("ZZ done.\n\nmonai's count: no proposals created, ")
 
 
 @pytest.mark.parametrize("doc", DOCS)

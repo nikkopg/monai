@@ -72,3 +72,72 @@ async def test_cold_model_loads_before_the_run(monkeypatch):
     assert steps[:2] == ["loading", "thinking"], payloads
     assert order == ["load"]
     assert [p["type"] for p in payloads][-1] == "answer"
+
+
+async def test_stop_while_the_model_loads_ends_the_run_at_once(monkeypatch):
+    """Stop during a cold load (up to 10 minutes) must free the chat, not wait for the load."""
+    import backend.query as q
+    from backend.tests.chat_stubs import StubLLM, _install_stub_workflow
+
+    async def not_loaded(llm):
+        return False
+
+    cancelled = asyncio.Event()
+
+    async def load(llm):
+        try:
+            await asyncio.sleep(600)
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(q, "_ollama_loaded", not_loaded)
+    monkeypatch.setattr(q, "_ollama_load", load)
+    _install_stub_workflow(monkeypatch, StubLLM())
+    run = q.Run(key="zz-stop-load")
+    chunks = []
+
+    async def drive():
+        async for c in q.agent_stream("synthetic question", run=run):
+            chunks.append(c)
+
+    task = asyncio.create_task(drive())
+    while not chunks:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    await q.stop_run(run)
+    await asyncio.wait_for(task, 2)
+    assert cancelled.is_set() and chunks[-1] == q._DONE
+    assert not any('"answer"' in c for c in chunks)
+
+
+async def test_the_load_asks_for_the_runs_context_size(monkeypatch):
+    import ollama
+
+    import backend.query as q
+
+    seen = {}
+
+    class Client:
+        def __init__(self, host=None):
+            pass
+
+        async def generate(self, **kw):
+            seen.update(kw)
+
+    monkeypatch.setattr(ollama, "AsyncClient", Client)
+    await q._ollama_load(Ollama(model="gemma4:e2b", context_window=12345))
+    assert seen["options"] == {"num_ctx": 12345}
+
+
+def test_the_answer_carries_monais_own_proposal_count():
+    from backend.query import _with_proposal_count as count
+
+    ok = {"tool": "propose_add_funded_sell", "args": {"n": 3}, "result": {"proposal_id": "x"}}
+    bad = [{"tool": "propose_add_funded_buy", "args": {"n": n}, "result": {"raw": "error"}} for n in (1, 2)]
+    lie = "I have proposed the three trades."
+    # a repeated call is one attempt, and a repeat of a successful call is not a failure
+    assert count(lie, [*bad, ok, *bad, {**ok, "result": {"note": "already proposed"}}], 1) == (
+        lie + "\n\nmonai's count: 1 proposal created, 2 attempts failed.")
+    assert count(lie, [], 0).endswith("monai's count: no proposals created.")
+    assert count("Done.\nmonai's count: 9 proposals created.", [ok], 1) == "Done.\n\nmonai's count: 1 proposal created."
+    assert count("You spent 5.", [{"tool": "spending_total", "args": {}, "result": {}}], 0) == "You spent 5."

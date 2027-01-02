@@ -1498,21 +1498,27 @@ def apply_edit_holding(db: Session, holding_id: int, after: dict, before: dict |
     # The stored cost is rupiah, so a cost typed with a new currency would be saved as the wrong money.
     if after.get("currency") is not None and _account_currency(after["currency"], "Holding") != holding.currency:
         raise ValueError(f"{holding.ticker}'s currency can't be changed. Delete the holding and add it again")
+    numbers_change = holding.asset_type != "cash" and any(
+        # float: the dialog sends back what JSON gave it.
+        after.get(f) is not None and float(after[f]) != float(getattr(holding, f))
+        for f in ("quantity", "avg_cost")
+    )
     if holding.currency != "IDR":
         kind = after.get("asset_type")
         if kind not in (None, holding.asset_type) and {kind, holding.asset_type} & {"cash", "bond"}:
             raise ValueError("A dollar holding can't be changed to or from cash or a bond")
         # Its numbers come from its buys: the next recompute would undo a direct edit.
-        # float: the dialog sends back what JSON gave it.
-        if holding.asset_type != "cash" and any(
-            after.get(f) is not None and float(after[f]) != float(getattr(holding, f))
-            for f in ("quantity", "avg_cost")
-        ):
+        if numbers_change:
             raise ValueError(
                 f"{holding.ticker} is a dollar holding, so its quantity and cost come from its buys. "
                 "Open its platform, then Buy & Sell, and correct the buy there. "
                 "If it has no buys, add the holding again"
             )
+    elif numbers_change and holding_delete_refusal(db, holding) is not None:  # same recompute, same lost edit
+        raise ValueError(
+            f"{holding.ticker}'s quantity and cost come from its trades. "
+            "Open its platform, then Buy & Sell, and correct the trade there"
+        )
     if after.get("ticker") is not None:
         holding.ticker = after["ticker"]
     if after.get("quantity") is not None:

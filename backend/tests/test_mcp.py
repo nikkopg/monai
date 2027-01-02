@@ -25,10 +25,13 @@ import pytest
 
 from backend.tools import READ_TOOL_NAMES, TOOLS
 
+from backend.mcp_reads import MCP_READS
+
 _TOOL_SNAPSHOT = Path(__file__).with_name("agent_tool_surface.json")
 _MCP_SNAPSHOT = Path(__file__).with_name("mcp_tool_surface.json")
 
-MCP_WRITE_NAMES = {"propose_transactions", "propose_transfer", "confirm_proposal", "reject_proposal"}
+MCP_WRITE_NAMES = {"propose_transactions", "propose_transfer", "propose_trades",
+                   "propose_transaction_edits", "confirm_proposal", "reject_proposal"}
 _FORBIDDEN_PARAMS = {"channel", "db", "token", "session"}
 
 _MCP_HEADERS = {
@@ -107,7 +110,7 @@ def test_mcp_endpoint_mounted(client, api_key):
 
 
 def test_mcp_read_parity(client, api_key):
-    """MCP-02: tools/list holds the 18 read names plus the 4 curated writes
+    """MCP-02: tools/list holds the 18 read names plus the 5 curated writes
     (Phase 32); a tools/call result equals a direct TOOLS[name](...) dict."""
     with client:
         session_headers = _mcp_session(client, api_key)
@@ -115,7 +118,7 @@ def test_mcp_read_parity(client, api_key):
         listed = _tools_list(client, session_headers)
         listed_names = {t["name"] for t in listed}
         assert set(READ_TOOL_NAMES) <= listed_names
-        assert len(listed_names) == 22
+        assert len(listed_names) == 27
 
         mcp_result = _tools_call(client, session_headers, "spending_total", {"period": "last_month"})
         assert mcp_result["isError"] is False
@@ -226,13 +229,13 @@ def _all_keys(node):
 
 
 def test_mcp_surface_is_exact(client, api_key):
-    """D-01..D-03, D-23: tools/list is exactly the 18 reads plus the 4 curated
+    """D-01..D-03, D-23: tools/list is exactly the 18 reads plus the 5 curated
     writes; no schema exposes channel/db/token/session; the writes are not in
     the chat registry; a chat propose_* name is still an unknown tool."""
     with client:
         session_headers = _mcp_session(client, api_key)
         listed = _tools_list(client, session_headers)
-        assert {t["name"] for t in listed} == set(READ_TOOL_NAMES) | MCP_WRITE_NAMES
+        assert {t["name"] for t in listed} == set(READ_TOOL_NAMES) | set(MCP_READS) | MCP_WRITE_NAMES
         for t in listed:
             bad = _FORBIDDEN_PARAMS & set(_all_keys(t["inputSchema"]))  # $defs too (TxnRow)
             assert not bad, f"{t['name']} exposes {bad}"
@@ -358,6 +361,8 @@ async def test_every_mcp_tool_runs_as_admin(monkeypatch):
 
     for name in READ_TOOL_NAMES:
         monkeypatch.setitem(TOOLS, name, probe)
+    for name in MCP_READS:
+        monkeypatch.setitem(MCP_READS, name, probe)
     for name in mcp_writes.WRITE_TOOLS:
         monkeypatch.setitem(mcp_writes.WRITE_TOOLS, name, probe)
     admin = users.admin_user_id()
@@ -365,7 +370,7 @@ async def test_every_mcp_tool_runs_as_admin(monkeypatch):
     try:
         async with Client(build_mcp()) as c:
             names = {t.name for t in await c.list_tools()}
-            assert names == set(READ_TOOL_NAMES) | set(mcp_writes.WRITE_TOOLS)
+            assert names == set(READ_TOOL_NAMES) | set(MCP_READS) | set(mcp_writes.WRITE_TOOLS)
             ran_as = {n: (await c.call_tool(n, {})).structured_content["uid"] for n in sorted(names)}
     finally:
         scope.CURRENT_USER_ID.reset(token)

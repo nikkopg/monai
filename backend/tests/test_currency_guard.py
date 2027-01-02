@@ -50,6 +50,8 @@ NON_MONEY_TOOLS = frozenset({
     "list_categories",    # the tree, no amounts
     "find_platforms",     # ids / names / kinds
     "find_accounts",      # account metadata incl. currency, no balances
+    "list_trades", "search_ledger",  # rows in their own stated currency, nothing summed
+    "list_proposals",     # proposal status
 })
 
 _MCP_SURFACE = Path(__file__).with_name("mcp_tool_surface.json")

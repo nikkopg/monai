@@ -219,6 +219,11 @@ def _proposal_scope_ids(db, operation: str, payload: dict) -> list[int]:
             if db.query(PortfolioEvent.id).filter(PortfolioEvent.transaction_id == tx.id).first():
                 return []
             legs = [tx]
+            if (r.get("after") or {}).get("account"):  # a move also names its target account
+                target = resolve_writable_account(db, r["after"]["account"])
+                if target is None:
+                    return []
+                found.add(target.id)
             if operation == "delete_transaction" and tx.transfer_pair_id is not None:
                 legs = db.query(Transaction).filter(Transaction.transfer_pair_id == tx.transfer_pair_id).all()
             if any(leg.account_id not in visible for leg in legs):

@@ -79,7 +79,7 @@ def test_propose_creates_row(db_session):
     # Count proposals before
     before_count = _count_proposals(db_session)
 
-    result = propose_edit_transaction(tx_id, category="Transport")
+    result = propose_edit_transaction(tx_id, category="Uncategorized")
 
     # Must have both fields
     assert "proposal_id" in result, f"proposal_id missing from result: {result}"
@@ -917,9 +917,9 @@ def test_apply_edit_holding_refuses_identity_change_when_events_exist(db_session
     h = db_session.get(Holding, h_id)
     assert (h.ticker, h.platform_id) == (ticker, plat_a)
 
-    # Unchanged identity fields + a quantity edit are fine.
+    # Unchanged identity fields and numbers are fine (the dialog sends them all).
     apply_edit_holding(db_session, h_id,
-                       {"ticker": ticker, "platform_id": plat_a, "quantity": 2}, {"id": h_id})
+                       {"ticker": ticker, "platform_id": plat_a, "quantity": 1}, {"id": h_id})
     db_session.commit()
 
     # Event-less holdings can still be renamed.

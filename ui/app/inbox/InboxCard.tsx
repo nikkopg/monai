@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import ProposalDiff from "../components/ProposalDiff";
+import TradeList from "../components/TradeList";
 import TransferLine from "../components/TransferLine";
 import { extractDetail, fmtPlain } from "../lib/api";
 import { rateChip } from "../lib/bond";
@@ -29,6 +30,7 @@ import {
   hhmm,
   invariantBadge,
   isLocked,
+  isSkippable,
   isUuid,
   KIND_LABEL,
   mapActionResponse,
@@ -267,7 +269,7 @@ export default function InboxCard({
   const skippedCount = rows.filter((r) => r.skip === true).length;
   // Skips the owner chose; a default skip (261121-kwu) is not a choice to protect on Reject.
   const chosenSkips = rows.filter((r) => r.skip === true && !r.skip_default).length;
-  const allSkipped = op === "add_transaction" && rows.length > 0 && skippedCount === rows.length;
+  const allSkipped = isSkippable(op) && rows.length > 0 && skippedCount === rows.length;
 
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
@@ -825,6 +827,37 @@ export default function InboxCard({
               </div>
             )}
           </>
+        ) : op === "add_trades" ? (
+          <TradeList
+            rows={rows}
+            positions={p.payload.positions}
+            action={(i) =>
+              live && (
+                <button
+                  type="button"
+                  style={{ ...smallBtn, minWidth: 72, flexShrink: 0, ...gated(blocked) }}
+                  aria-label={skipAriaLabel(i, rows[i])}
+                  aria-disabled={blocked}
+                  aria-describedby={blockedDescribedBy}
+                  onClick={() => void skip(i)}
+                >
+                  {busy === i ? "…" : rows[i].skip === true ? "Include" : "Skip"}
+                </button>
+              )
+            }
+            extra={(i) =>
+              flagsOf(rows[i]).length > 0 && (
+                <div style={{ marginTop: 8 }}>
+                  <DuplicateFlags flags={flagsOf(rows[i])} selfId={id} onPageIds={onPageIds} />
+                  {rows[i].skip_default && rows[i].skip && (
+                    <div style={{ marginTop: 4, fontSize: "var(--fs-xs, 12px)", color: c.muted3 }}>
+                      Skipped by default because it matches an existing record. Include it if it&apos;s new.
+                    </div>
+                  )}
+                </div>
+              )
+            }
+          />
         ) : op === "add_transfer" ? (
           <>
             <TransferLine legA={transfer?.leg_a} legB={transfer?.leg_b} showRate />
@@ -862,13 +895,26 @@ export default function InboxCard({
                 more coupons.
               </p>
             )}
-            {(op === "edit_transaction" || op === "delete_transaction") && (
+            {op === "edit_transaction" && rows.length > 1 && (
+              // A batch shows every edit with its transaction: the shared diff stops at five rows.
+              <ol data-testid="inbox-edits" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                {rows.map((r, i) => (
+                  <li key={i} style={{ padding: "10px 0", borderTop: i > 0 ? `1px solid ${c.borderInner}` : undefined }}>
+                    <TargetLine before={r.before} accounts={accounts} />
+                    <ProposalDiff rows={[r]} />
+                  </li>
+                ))}
+              </ol>
+            )}
+            {((op === "edit_transaction" && rows.length === 1) || op === "delete_transaction") && (
               <TargetLine before={rows[0]?.before} accounts={accounts} />
             )}
-            <ProposalDiff
-              rows={rows.map(({ duplicates: _d, skip: _s, ...diffRow }) => diffRow)}
-              dimColor={tokens.color.muted3}
-            />
+            {!(op === "edit_transaction" && rows.length > 1) && (
+              <ProposalDiff
+                rows={rows.map(({ duplicates: _d, skip: _s, ...diffRow }) => diffRow)}
+                dimColor={tokens.color.muted3}
+              />
+            )}
           </>
         )}
       </div>

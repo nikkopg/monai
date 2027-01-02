@@ -1071,7 +1071,7 @@ def list_transactions(
         # (mirrors resolve_period's [start, end) convention).
         query = query.filter(Transaction.date < end)
     rows = (
-        query.order_by(desc(Transaction.date))
+        query.order_by(desc(Transaction.date), desc(Transaction.id))
         .offset(offset)
         .limit(min(limit, 500))
         .all()
@@ -1897,11 +1897,12 @@ def _execute_proposal_payload(db: Session, proposal: Proposal) -> None:
     rows = payload.get("rows", [])
     # D-20: skip is owner-set on the row (never in `after`, which hits AuditLog).
     # The non-empty guard keeps legacy empty-rows proposals approvable.
-    if operation == "add_transaction" and rows and all(r.get("skip") for r in rows):
+    skippable = operation in ("add_transaction", "add_trades")
+    if skippable and rows and all(r.get("skip") for r in rows):
         raise ValueError(ALL_SKIPPED_MSG)
 
     for row in rows:
-        if operation == "add_transaction" and row.get("skip"):
+        if skippable and row.get("skip"):
             continue
         before = row.get("before")
         after = row.get("after")
@@ -1941,7 +1942,7 @@ def _execute_proposal_payload(db: Session, proposal: Proposal) -> None:
 
         elif operation in (
             "add_transfer", "add_funded_buy",
-            "add_funded_sell", "add_balance_adjustment", "add_coupon",
+            "add_funded_sell", "add_balance_adjustment", "add_coupon", "add_trades",
         ):
             # Malformed/mismatched payload keys must surface as a clean 422,
             # never an unhandled KeyError -> 500 (Pitfall 3, autonomous
@@ -1955,6 +1956,9 @@ def _execute_proposal_payload(db: Session, proposal: Proposal) -> None:
 
                 elif operation == "add_funded_sell":
                     apply_add_funded_sell(db, after)
+
+                elif operation == "add_trades":  # rows are stored oldest first
+                    (apply_add_funded_buy if after["side"] == "buy" else apply_add_funded_sell)(db, after)
 
                 elif operation == "add_balance_adjustment":
                     apply_add_balance_adjustment(db, row["account_id"], row["target_balance"])
@@ -1986,7 +1990,7 @@ def list_proposals(
     response_model: it cannot vary per request, so each item serializes its own
     model's fields.
 
-    Pending add_transaction/add_transfer payload rows each carry an additive
+    Pending add_transaction/add_transfer/add_trades payload rows each carry an additive
     `duplicates` list (advisory flags, computed on read, Phase 33 renders them);
     it lives on a deep copy and is never written to the stored payload.
     """
@@ -2101,8 +2105,11 @@ def skip_proposal_row(
         return proposal
     if req.amount is not None:
         raise HTTPException(status_code=422, detail="Only a coupon's amount can be edited")
-    if proposal.payload.get("operation") != "add_transaction":
-        raise HTTPException(status_code=422, detail="Only transaction batches have skippable rows")
+    operation = proposal.payload.get("operation")
+    if operation not in ("add_transaction", "add_trades"):
+        raise HTTPException(status_code=422, detail="Only transaction and trade batches have skippable rows")
+    if operation == "add_trades" and "category" in req.model_fields_set:
+        raise HTTPException(status_code=422, detail="A trade has no category")
     if not 0 <= index < len(rows):
         raise HTTPException(status_code=422, detail="Row index out of range")
     if req.skip is None and "category" not in req.model_fields_set:

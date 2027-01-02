@@ -14,7 +14,7 @@ import re
 import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import NoReturn
 from zoneinfo import ZoneInfo
 
@@ -25,14 +25,17 @@ from sqlalchemy.orm import Session
 
 from backend import scope
 from backend.db import get_session_sync
-from backend.models import AuditLog, Proposal
+from backend.models import AuditLog, Holding, Platform, PortfolioEvent, Proposal, Transaction
 from backend.proposals import ALL_SKIPPED_MSG, transition
-from backend.tools import _make_proposal, merchant_mask
+from backend.schemas import TradeRow
+from backend.tools import _make_proposal, _tx_before, merchant_mask
 
 logger = logging.getLogger(__name__)
 
-CAPTURE_OPS = ("add_transaction", "add_transfer")
+CAPTURE_OPS = ("add_transaction", "add_transfer", "add_trades")
+MCP_OPS = (*CAPTURE_OPS, "edit_transaction")  # what an MCP client may replace or reject
 MAX_BATCH_ROWS = 500
+MAX_TRADE_ROWS = 200  # each applied trade replays its whole position
 MAX_ATTEMPTS = 5
 HOURLY_CAP = 20  # failed MCP code attempts per clock hour, all proposals (D-12)
 _CAP_LOCK_KEY = 7301932  # advisory xact lock id serializing the cap check
@@ -114,8 +117,15 @@ def _entries(p: Proposal, ids: dict[str, int]):
     for i, row in enumerate((p.payload or {}).get("rows") or []):
         try:
             after = row["after"]
-            legs = [after["leg_a"], after["leg_b"]] if p.operation == "add_transfer" else [after]
-        except (KeyError, TypeError):
+            if p.operation == "add_transfer":
+                legs = [after["leg_a"], after["leg_b"]]
+            elif p.operation == "add_trades":  # matched on its cash leg, which outlives a closed position
+                cash = Decimal(str(after["cash_amount"]))
+                legs = [{"account": after["source_account_name"], "date": after["date"],
+                         "amount": -cash if after["side"] == "buy" else cash}]
+            else:
+                legs = [after]
+        except (KeyError, TypeError, InvalidOperation):
             continue
         for leg in legs:
             try:
@@ -353,8 +363,8 @@ def _supersede(db: Session, replaces: str) -> uuid.UUID:
         _refuse("No proposal with that id.")
     if old.channel != "mcp":
         _refuse("Only proposals created over MCP can be replaced; change this one in monai.")
-    if old.operation not in CAPTURE_OPS:
-        _refuse("Only transaction and transfer proposals can be replaced.")
+    if old.operation not in MCP_OPS:
+        _refuse("Only transaction, transfer, trade and edit proposals can be replaced.")
     try:
         _require_pending(old)
     except HTTPException as e:
@@ -396,10 +406,14 @@ def _create(db: Session, operation: str, payload: dict, replaces: str | None, su
     old_id = _supersede_upload(db, payload["attachment"]["id"]) if upload else _supersede(db, replaces) if replaces else None
     pid, _ = _make_proposal(operation, payload, channel, db=db, supersedes_id=old_id)
     p = scope.require_proposal(db, uuid.UUID(pid))
-    flags = duplicate_flags(db, [p])[p.id]
+    flags = duplicate_flags(db, [p]).get(p.id, [])  # an edit has none
     dups = [{"row": i, "matches": f} for i, f in enumerate(flags) if f]
     if dups:
         summary += f", {len(dups)} flagged as possible duplicate(s)" if many else ", flagged as a possible duplicate"
+    if operation == "add_trades" and dups:  # stored too: the chat card has no computed flags
+        marked = {d["row"] for d in dups}
+        p.payload = {**p.payload, "rows": [{**r, "possible_duplicate": True} if i in marked else r
+                                           for i, r in enumerate(p.payload["rows"])]}
     if upload:
         # Rows a person should look at: possible duplicate, LLM-read, or a parser assumption.
         flagged = sum(1 for i, row in enumerate(payload["rows"])
@@ -509,6 +523,259 @@ def propose_batch(
                    f"Add {n} transaction(s) to {', '.join(sorted(names))}", many=True, channel=channel)
 
 
+# ---------------------------------------------------------------------------
+# Trade batches (buys and sells from a platform's history)
+# ---------------------------------------------------------------------------
+
+def _parse_units(value, places: str) -> Decimal | None:
+    """A positive finite number rounded to the stored scale, or None (also when it rounds to 0)."""
+    try:
+        d = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    if not d.is_finite() or not 0 < d < Decimal(10) ** 15:
+        return None
+    return d.quantize(Decimal(places), rounding=ROUND_HALF_UP) or None
+
+
+class _Position:
+    """One (ticker, platform) position while a batch is replayed in the order it would be applied."""
+
+    def __init__(self, db: Session, ticker: str, platform_id: int, first_day: date):
+        scope.require_platform(db, platform_id)
+        holding = db.query(Holding).filter(
+            Holding.ticker == ticker, Holding.platform_id == platform_id).one_or_none()
+        events = db.query(PortfolioEvent).filter(
+            PortfolioEvent.ticker == ticker, PortfolioEvent.platform_id == platform_id
+        ).order_by(PortfolioEvent.date, PortfolioEvent.id).all()
+        sign = {"buy": 1, "deposit": 1, "sell": -1}
+        self.moves = [(e.date, sign.get(e.event_type, 0) * e.quantity) for e in events]
+        if not events and holding is not None:  # writes._check_position_target opens it with one lot
+            self.moves = [(first_day, holding.quantity)]
+        self.currency = holding.currency if holding is not None else None
+        self.before = holding.quantity if holding is not None else Decimal(0)
+
+    def apply(self, day: date, qty: Decimal) -> bool:
+        """Add one move; False when a sell leaves the ledger negative at or after it (writes._refuse_oversell)."""
+        at = sum(1 for d, _ in self.moves if d <= day)
+        self.moves.insert(at, (day, qty))
+        if qty > 0:
+            return True
+        running = sum((q for _, q in self.moves[:at]), Decimal(0))
+        for _, q in self.moves[at:]:
+            running += q
+            if running < 0:
+                return False
+        return True
+
+
+def _trade_after(r: TradeRow, accounts, platforms, tickers, today: date) -> tuple[dict, list[str]]:
+    """(payload `after`, errors) for one row; the price currency is filled in during the replay."""
+    acct, err = _resolve_account(accounts, r.account)
+    errs = [err] if err else []
+    hits = platforms.get(r.platform.strip().casefold(), [])
+    if len(hits) != 1:
+        errs.append("platform name matches more than one platform" if hits else "unknown platform, call find_platforms")
+    ticker = _clean_text(r.ticker, None)
+    if not ticker or len(ticker) > 32:
+        errs.append("ticker must be 1 to 32 characters")
+    numbers = {k: _parse_units(getattr(r, k), places)
+               for k, places in (("quantity", "1e-8"), ("price", "1e-12"), ("cash_amount", "0.01"))}
+    errs += [f"{k} must be a positive number" for k, v in numbers.items() if v is None]
+    fee = None
+    if r.fee is not None and str(r.fee).strip() not in ("", "0", "0.0"):
+        fee = _parse_units(r.fee, "1e-8")
+        if fee is None or r.fee_kind is None:
+            errs.append("fee must be a positive number with fee_kind coin or cash")
+        elif r.side == "buy" and r.fee_kind == "coin" and numbers["quantity"] and fee >= numbers["quantity"]:
+            errs.append("a coin fee must be smaller than the quantity bought")
+    currency = (r.price_currency or "").strip().upper() or None
+    if currency and not re.fullmatch(r"[A-Z]{3,4}", currency):
+        errs.append("price_currency must be a 3 or 4 letter code")
+    errs += [e for e in (_date_error(r.date, today), _text_error("notes", r.notes)) if e]
+    if errs:
+        return {}, errs
+    platform_id, platform = hits[0]
+    return {
+        "side": r.side, "date": r.date, "platform": platform, "platform_id": platform_id,
+        # The spelling already held (or first used in this batch) wins: "abc" and "ABC" are one position.
+        "ticker": tickers.setdefault((platform_id, ticker.casefold()), ticker),
+        "quantity": format(numbers["quantity"], "f"), "price": format(numbers["price"].normalize(), "f"),
+        "event_currency": currency,
+        "source_account_name": acct[1], "cash_currency": acct[2],
+        "cash_amount": float(numbers["cash_amount"]),  # the funded primitives take a number; JSON has no Decimal
+        "asset_type": r.asset_type,
+        "fee": format(fee, "f") if fee else None, "fee_kind": r.fee_kind if fee else None,
+        "notes": _clean_text(r.notes, None),
+    }, []
+
+
+def propose_trade_batch(db: Session, rows: list[TradeRow], replaces: str | None = None) -> dict:
+    """Validate a batch of buys and sells and create one add_trades proposal.
+
+    Rows are stored oldest first, the order they
+    are applied in. Each position is replayed on top of its ledger, so a sell of more than
+    was held is refused here, naming its row, instead of failing the approval. Raises
+    BatchRefused with a fixed text.
+    """
+    if not rows:
+        raise BatchRefused("Send at least one trade.")
+    if len(rows) > MAX_TRADE_ROWS:
+        raise BatchRefused(f"Too many trades ({len(rows)}). Send at most {MAX_TRADE_ROWS} per call, oldest first, "
+                           "and have each batch approved before sending the next.")
+    today = datetime.now(_JAKARTA).date()
+    accounts, _ = _load_refs(db)
+    platforms: dict[str, list] = {}
+    for pid, name in db.query(Platform.id, Platform.name).filter(Platform.id.in_(scope.owned_platform_ids())):
+        platforms.setdefault(name.strip().casefold(), []).append((pid, name))
+    tickers = {
+        (pid, t.casefold()): t
+        for model in (PortfolioEvent, Holding)  # the holding's spelling wins
+        for pid, t in db.query(model.platform_id, model.ticker).filter(model.platform_id.in_(scope.owned_platform_ids()))
+    }
+    errors: list[str] = []
+    parsed: list[tuple[int, dict]] = []
+    for i, row in enumerate(rows):
+        after, errs = _trade_after(row, accounts, platforms, tickers, today)
+        errors += [f"row {i}: {e}" for e in errs]
+        if not errs:
+            parsed.append((i, after))
+
+    positions: dict[tuple, _Position] = {}
+    if not errors:
+        if parsed[0][1]["date"] > parsed[-1][1]["date"]:
+            parsed.reverse()  # a newest-first export: keeps same-day trades in the order they happened
+        parsed.sort(key=lambda x: x[1]["date"])
+        for i, a in parsed:
+            key, day = (a["platform"], a["ticker"]), date.fromisoformat(a["date"])
+            if key not in positions:
+                positions[key] = _Position(db, a["ticker"], a["platform_id"], day)
+            pos = positions[key]
+            a["event_currency"] = a["event_currency"] or pos.currency or a["cash_currency"]
+            pos.currency = pos.currency or a["event_currency"]
+            if a["event_currency"] != pos.currency:
+                errors.append(f"row {i}: price_currency differs from the position's other trades "
+                              "(one currency per position)")
+                continue
+            qty, coin = Decimal(a["quantity"]), Decimal(a["fee"]) if a["fee_kind"] == "coin" else Decimal(0)
+            if not pos.apply(day, qty - coin if a["side"] == "buy" else -(qty + coin)):
+                errors.append(f"row {i}: sells more than was held at that point; an earlier buy may be missing, "
+                              "or this trade is already recorded")
+                break  # every later row of this position would fail for the same reason
+    if errors:
+        more = f", and {len(errors) - 20} more" if len(errors) > 20 else ""
+        raise BatchRefused("Nothing was proposed. Fix these rows (numbered from 0, as sent) and call again: "
+                           + "; ".join(errors[:20]) + more)
+
+    held = [{"platform": plat, "ticker": t, "before": _units(p.before),
+             "after": _units(sum((q for _, q in p.moves), Decimal(0)))} for (plat, t), p in positions.items()]
+    buys = sum(1 for _, a in parsed if a["side"] == "buy")
+    payload = {"operation": "add_trades", "rows": [{"before": None, "after": a} for _, a in parsed],
+               "positions": held}
+    plats = ", ".join(sorted({a["platform"] for _, a in parsed}))
+    result = _create(db, "add_trades", payload, replaces,
+                     f"Record {buys} buy(s) and {len(parsed) - buys} sell(s) on {plats}", many=True)
+    result["positions"] = held
+    result["note"] = ("Rows are now sorted oldest first; duplicates are numbered in that order. Tell the owner about "
+                      "every position whose 'before' is not 0: if that holding already includes these trades, "
+                      "approving would count them twice.")
+    return result
+
+
+def _units(q: Decimal) -> str:
+    return format(q.normalize(), "f") if q else "0"
+
+
+@_safe
+def propose_trades(rows: list[TradeRow], replaces: str | None = None) -> dict:
+    with get_session_sync() as db:
+        try:
+            return propose_trade_batch(db, rows, replaces)
+        except BatchRefused as e:
+            _refuse(str(e))
+
+
+class TxnEdit(BaseModel):
+    """One edit of a recorded transaction; a field left out stays as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(description="Transaction id from search_ledger or find_transactions")
+    category: str | None = None
+    merchant: str | None = None
+    amount: str | int | float | None = Field(default=None, description="Signed: negative = expense, positive = income")
+    date: str | None = Field(default=None, description="YYYY-MM-DD, not in the future")
+    account: str | None = Field(default=None, description="Move to this existing liquid account of the same currency")
+    notes: str | None = None
+
+
+def _edit_after(db: Session, r: TxnEdit, accounts, cats, today: date) -> tuple[dict, dict, list[str]]:
+    """(before, after, errors); `after` holds only the changed fields, so a late approval can't undo a newer edit."""
+    try:
+        tx = scope.require_transaction(db, r.id)
+    except scope.NotFound:
+        return {}, {}, ["no transaction with that id"]
+    if (tx.is_transfer or tx.transfer_pair_id is not None
+            or db.query(PortfolioEvent.id).filter(PortfolioEvent.transaction_id == tx.id).first()):
+        return {}, {}, ["part of a transfer, trade, coupon or balance adjustment; the owner can change it in monai"]
+    errs: list[str] = []
+    after: dict = {}
+    if r.category is not None:
+        after["category"] = cats.get(r.category.strip().casefold())
+        if after["category"] is None:
+            errs.append("unknown category, call list_categories")
+    if r.amount is not None:
+        amount = _parse_amount(r.amount)
+        if not amount:
+            errs.append("amount must be a non-zero number with at most 2 decimals")
+        after["amount"] = str(amount)
+    if r.date is not None:
+        errs += [e for e in (_date_error(r.date, today),) if e]
+        after["date"] = r.date
+    if r.account is not None:
+        acct, err = _resolve_account(accounts, r.account)
+        if err:
+            errs.append(err)
+        elif acct[2] != tx.currency:
+            errs.append("that account has another currency")
+        elif tx.account.owner_user_id != scope.current_user_id():
+            errs.append("only the account's owner can move its transactions")
+        else:
+            after["account"] = acct[1]
+    for field, limit in (("merchant", _MERCHANT_MAX), ("notes", None)):
+        value = getattr(r, field)
+        if value is not None:
+            errs += [e for e in (_text_error(field, value, limit),) if e]
+            after[field] = _clean_text(value, None)
+    if not after and not errs:
+        errs.append("nothing to change")
+    return {**_tx_before(db, tx), "account": tx.account.name}, after, errs
+
+
+@_safe
+def propose_transaction_edits(rows: list[TxnEdit], replaces: str | None = None) -> dict:
+    if not rows or len(rows) > MAX_TRADE_ROWS:
+        _refuse(f"Send 1 to {MAX_TRADE_ROWS} edits per call.")
+    if len({r.id for r in rows}) != len(rows):
+        _refuse("Nothing was proposed. Each transaction id may appear only once.")
+    today = datetime.now(_JAKARTA).date()
+    errors, out = [], []
+    with get_session_sync() as db:
+        accounts, cats = _load_refs(db)
+        for i, r in enumerate(rows):
+            before, after, errs = _edit_after(db, r, accounts, cats, today)
+            errors += [f"row {i}: {e}" for e in errs]
+            out.append({"id": r.id, "before": before, "after": after})
+        if errors:
+            more = f", and {len(errors) - 20} more" if len(errors) > 20 else ""
+            _refuse("Nothing was proposed. Fix these rows (numbered from 0) and call again: "
+                    + "; ".join(errors[:20]) + more)
+        result = _create(db, "edit_transaction", {"operation": "edit_transaction", "rows": out}, replaces,
+                         f"Edit {len(out)} transaction(s)", many=True)
+    return {**result, "changes": [{"id": o["id"], "before": {k: o["before"][k] for k in o["after"]},
+                                   "after": o["after"]} for o in out]}
+
+
 @_safe
 def propose_transactions(rows: list[TxnRow], replaces: str | None = None) -> dict:
     with get_session_sync() as db:
@@ -583,8 +850,8 @@ def reject_proposal(proposal_id: str) -> dict:
             _refuse("No proposal with that id.")
         if p.channel != "mcp":
             _refuse("This proposal was not created over MCP; reject this in monai.")
-        if p.operation not in CAPTURE_OPS:
-            _refuse("Only transaction and transfer proposals can be rejected over MCP; reject this in monai.")
+        if p.operation not in MCP_OPS:
+            _refuse("Only transaction, transfer, trade and edit proposals can be rejected over MCP; reject this in monai.")
         if p.status != "pending":
             _refuse(f"This proposal is already {p.status}.")
         transition(p, "rejected")  # locked proposals may be rejected too
@@ -659,6 +926,11 @@ def _confirm_with_code(db: Session, pid: uuid.UUID, code_norm: str) -> dict:
         _refuse(ALL_SKIPPED_MSG if e.status_code == 422 and e.detail == ALL_SKIPPED_MSG else _APPLY_FAILED)
     if op == "add_transfer":
         msg = "Applied: added 1 transfer"
+    elif op == "add_trades":
+        n = len(rows) - skipped
+        msg = f"Applied: recorded {n} trade{'' if n == 1 else 's'} ({skipped} skipped)"
+    elif op == "edit_transaction":
+        msg = f"Applied: edited {len(rows)} transaction{'' if len(rows) == 1 else 's'}"
     else:
         n = len(rows) - skipped
         msg = f"Applied: added {n} transaction{'' if n == 1 else 's'} ({skipped} skipped)"
@@ -683,6 +955,8 @@ def confirm_proposal(proposal_id: str, code: str | int) -> dict:
 WRITE_TOOLS = {
     "propose_transactions": propose_transactions,
     "propose_transfer": propose_transfer,
+    "propose_trades": propose_trades,
+    "propose_transaction_edits": propose_transaction_edits,
     "confirm_proposal": confirm_proposal,
     "reject_proposal": reject_proposal,
 }
